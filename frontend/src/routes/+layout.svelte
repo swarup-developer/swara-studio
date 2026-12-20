@@ -39,23 +39,16 @@
 	const isHomePage = $derived(page.route.id === '/');
 	const isAdminPage = $derived(page.url.pathname.startsWith(`${base}/admin`));
 	const isLoginPage = $derived(page.url.pathname.startsWith(`${base}/login`));
-	const isProtectedAppPage = $derived(
-		page.url.pathname.startsWith(`${base}/studio`) ||
-			page.url.pathname.startsWith(`${base}/tools/lyrics`) ||
-			page.url.pathname.startsWith(`${base}/tools/tuner`) ||
-			page.url.pathname.startsWith(`${base}/tools/beats`) ||
-			page.url.pathname.startsWith(`${base}/tools/midi-extractor`) ||
-			page.url.pathname.startsWith(`${base}/downloads`) ||
-			page.url.pathname.startsWith(`${base}/settings`) ||
-			page.url.pathname.startsWith(`${base}/profile`)
-	);
+	const isSetupPage = $derived(page.url.pathname.startsWith(`${base}/help/setup`));
+	const isRecoveryPage = $derived(isAdminPage || isLoginPage || isSetupPage);
+	const isProtectedAppPage = $derived(!isHomePage && !isRecoveryPage);
 	const isPublicAuthPage = $derived(!isProtectedAppPage);
-	const isRecoveryPage = $derived(isAdminPage || isLoginPage || page.url.pathname.startsWith(`${base}/help/setup`));
 	const blocked = $derived(!isRecoveryPage && siteMode !== 'online');
 	const authRequired = $derived(isProtectedAppPage && authChecked && !authTransientError && !currentUser);
 
 	let authRequest = 0;
 	setContext('studio-account', () => currentUser?.username);
+	setContext('studio-user', () => currentUser);
 	function storageChanged(e: StorageEvent) {
 		if (!e.key || e.key === AUTH_CHANGE_KEY || e.key === AUTH_TOKEN_KEY) {
 			currentUser = null;
@@ -255,11 +248,7 @@
 <header class="site-header" id="site-header" tabindex="-1">
 	<div class="header-inner">
 		<a class="brand" href={`${base}/`} aria-label="Swara Studio home">
-			<svg class="brand-mark" width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-				<path d="M9 18V5l12-2v13" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
-				<circle cx="6" cy="18" r="3" fill="currentColor" />
-				<circle cx="18" cy="16" r="3" fill="currentColor" />
-			</svg>
+			<img class="brand-logo" src={`${base}/logo-192.png`} alt="" width="40" height="40" />
 			<span class="brand-text">
 				<strong>Swara Studio</strong>
 				<small>{siteTagline}</small>
@@ -267,10 +256,6 @@
 		</a>
 
 		<div class="header-actions">
-			{#if !currentUser}
-				<a class="btn header-signin" href={`${base}/login/`}>Sign In</a>
-				<a class="btn btn-primary header-register" href={`${base}/login/?mode=register`}>Create Account</a>
-			{/if}
 			<div class="menu-wrap" bind:this={menuWrap}>
 			<button
 				type="button"
@@ -314,6 +299,9 @@
 							<button type="button" class="btn signout-btn" onclick={() => void handleSignOut()}>
 								Sign Out ({currentUser.display_name})
 							</button>
+						{:else}
+							<a class="btn" href={`${base}/login/`} onclick={() => (menuOpen = false)}>Sign In</a>
+							<a class="btn btn-primary menu-account-btn" href={`${base}/login/?mode=register`} onclick={() => (menuOpen = false)}>Create Account</a>
 						{/if}
 					</div>
 				</nav>
@@ -424,16 +412,13 @@
 		font-size: 0.73rem;
 		color: var(--text-muted);
 	}
-	.brand-mark {
-		width: 42px;
-		height: 42px;
-		display: grid;
-		place-items: center;
-		border-radius: 11px;
-		background: linear-gradient(135deg, var(--accent), #e38c28);
-		color: var(--accent-ink);
-		font-size: 1.4rem;
-		font-weight: 800;
+	.brand-logo {
+		width: 40px;
+		height: 40px;
+		border-radius: 10px;
+		object-fit: cover;
+		flex-shrink: 0;
+		border: 1px solid var(--border);
 	}
 	.menu-wrap {
 		position: relative;
@@ -489,13 +474,6 @@
 		align-items: center;
 		gap: 0.5rem;
 	}
-	.header-signin, .header-register {
-		display: inline-flex;
-		align-items: center;
-		text-decoration: none;
-		white-space: nowrap;
-		font-size: 0.86rem;
-	}
 	.menu-actions {
 		margin-top: 0.65rem;
 		padding-top: 0.65rem;
@@ -545,8 +523,19 @@
 	.menu-btn[aria-expanded='true'] { border-color: var(--accent); }
 	.identity { padding: 0.5rem 0.75rem; color: var(--text-muted); overflow-wrap: anywhere; }
 	.brand-text { overflow-wrap: anywhere; }
-	.brand-mark { flex-shrink: 0; padding: 7px; }
 	.menu-dropdown a, .signout-btn { overflow-wrap: anywhere; }
+	.menu-dropdown a.menu-account-btn {
+		justify-content: center;
+		text-align: center;
+		text-decoration: none;
+		color: var(--accent-ink);
+		background: var(--accent);
+		border-color: var(--accent);
+	}
+	.menu-dropdown a.menu-account-btn:hover {
+		background: var(--accent-strong);
+		color: var(--accent-ink);
+	}
 	@media (max-width: 40rem) {
 		.header-inner { flex-wrap: wrap; }
 		.header-actions { margin-left: auto; }
@@ -555,10 +544,9 @@
 		.header-inner { padding: 0.6rem 0.8rem; gap: 0.5rem; }
 		.brand { gap: 0.45rem; }
 		.brand-text small { display: none; }
-		.brand-mark { width: 32px; height: 32px; }
+		.brand-logo { width: 32px; height: 32px; border-radius: 8px; }
 		.menu-btn { min-width: 0; padding-inline: 0.65rem; }
 		.menu-dropdown { width: calc(100vw - 1.6rem); }
 		.header-actions { gap: 0.35rem; }
-		.header-signin, .header-register { padding-inline: 0.55rem; font-size: 0.78rem; }
 	}
 </style>

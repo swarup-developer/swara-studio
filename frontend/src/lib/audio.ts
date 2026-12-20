@@ -434,45 +434,6 @@ export class StudioAudioEngine {
 	private sampleBus: GainNode | null = null;
 	private failed = new Set<string>();
 	private loadToken = 0;
-	private fallbackVoices = new Set<AudioScheduledSourceNode>();
-
-	// Instant playable tone while recorded samples are still loading (or offline).
-	private playFallbackNote(midi: number, when: number, duration: number, velocity: number): void {
-		const ctx = this.ctx;
-		if (!ctx || !this.sampleBus) return;
-		const freq = 440 * Math.pow(2, (midi - 69) / 12);
-		const peak = Math.max(0.04, Math.min(0.55, (velocity / 127) * 0.5));
-		const end = when + Math.min(3.5, Math.max(0.35, duration + 0.45));
-		const filter = ctx.createBiquadFilter();
-		filter.type = 'lowpass';
-		filter.frequency.value = Math.min(9000, freq * 6 + 900);
-		const gain = ctx.createGain();
-		gain.gain.setValueAtTime(0.0001, when);
-		gain.gain.linearRampToValueAtTime(peak, when + 0.008);
-		gain.gain.exponentialRampToValueAtTime(0.0001, end);
-		const fundamental = ctx.createOscillator();
-		fundamental.type = 'triangle';
-		fundamental.frequency.value = freq;
-		const shimmer = ctx.createOscillator();
-		shimmer.type = 'sine';
-		shimmer.frequency.value = freq * 2;
-		const shimmerGain = ctx.createGain();
-		shimmerGain.gain.value = 0.32;
-		fundamental.connect(filter);
-		shimmer.connect(shimmerGain);
-		shimmerGain.connect(filter);
-		filter.connect(gain);
-		gain.connect(this.sampleBus);
-		for (const osc of [fundamental, shimmer]) {
-			this.fallbackVoices.add(osc);
-			osc.onended = () => {
-				this.fallbackVoices.delete(osc);
-				try { osc.disconnect(); } catch { /* disconnected */ }
-			};
-			osc.start(when);
-			osc.stop(end);
-		}
-	}
 
 	currentId = 'splendid-grand';
 	roomPreset: RoomPreset = 'room';
@@ -580,10 +541,7 @@ export class StudioAudioEngine {
 		const baseDur = opts.duration ?? 0.8;
 		const dur = articulation(baseDur, this.sustain);
 		const inst = this.loaded.get(this.currentId);
-		if (!inst) {
-			this.playFallbackNote(midi, when, dur, expressVelocity(opts.velocity ?? 0.8));
-			return;
-		}
+		if (!inst) return;
 		inst.start({ note: midi, time: when, duration: dur, velocity: expressVelocity(opts.velocity ?? 0.8) });
 	}
 
@@ -591,10 +549,6 @@ export class StudioAudioEngine {
 		for (const inst of this.loaded.values()) {
 			try { if (inst.stopAll) inst.stopAll(); else inst.stop?.(); } catch {}
 		}
-		for (const voice of this.fallbackVoices) {
-			try { voice.stop(); } catch { /* already stopped */ }
-		}
-		this.fallbackVoices.clear();
 	}
 
 }

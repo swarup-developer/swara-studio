@@ -237,18 +237,22 @@
 		announce(`Loaded ${key.replace('-', ' ')} melody. Press Play to listen.`);
 	}
 
-	function ensureInstrumentReady(): boolean {
+	async function ensureInstrumentReady(): Promise<boolean> {
 		const ctx = audio.ensureContext();
-		void ctx.resume();
+		await ctx.resume();
 		if (audio.currentId !== instrumentId || !audio.hasLoaded(instrumentId)) {
-			// Load recorded samples in the background; playback starts at once with the built-in piano tone.
-			void audio.selectInstrument(instrumentId);
+			await audio.selectInstrument(instrumentId, true);
+		}
+		if (!audio.hasLoaded(instrumentId)) {
+			processStatus = `Could not load ${currentInstrument.label} recordings. Check your connection and try again.`;
+			announce(processStatus);
+			return false;
 		}
 		return true;
 	}
 
 	async function handlePlayKey(midi: number) {
-		if (!ensureInstrumentReady()) return;
+		if (!(await ensureInstrumentReady())) return;
 		audio.playNote(midi, { duration: 0.75, velocity: 0.85 });
 		highlightNote(midi, 650);
 		nowPlaying = `${midiToWestern(midi)} (${midiToSargam(midi, sargamRootMidi)})`;
@@ -260,7 +264,7 @@
 		stepIndex = idx;
 		const secPerBeat = 60 / bpm;
 		const dur = ev.durationBeats * secPerBeat;
-		const playAudio = audibleScrub && ensureInstrumentReady();
+		const playAudio = audibleScrub && (await ensureInstrumentReady());
 		if (stepIndex !== idx || parsed.events[idx] !== ev) return;
 		if (playAudio) {
 			for (const m of ev.midi) {
@@ -335,12 +339,15 @@
 		}
 		let ctx: AudioContext;
 		const generation = ++playGeneration;
-		preparing = false;
+		preparing = true;
+		processStatus = `Loading ${currentInstrument.label} recordings…`;
 		try {
 			ctx = audio.ensureContext();
-			void ctx.resume();
-			ensureInstrumentReady();
-		} catch { if (generation === playGeneration) processStatus = "Unable to start audio. Please retry."; return; }
+			const ready = await ensureInstrumentReady();
+			if (generation !== playGeneration) return;
+			if (!ready) { preparing = false; return; }
+		} catch { if (generation === playGeneration) { preparing = false; processStatus = "Unable to start audio. Please retry."; } return; }
+		preparing = false;
 		if (generation !== playGeneration) return;
 		seekToBeat(currentBeat >= parsed.totalBeats ? 0 : currentBeat);
 		paused = false;
