@@ -37,6 +37,7 @@
 	const isLoginPage = $derived(page.url.pathname.startsWith(`${base}/login`));
 	const isProtectedAppPage = $derived(
 		page.url.pathname.startsWith(`${base}/studio`) ||
+			page.url.pathname.startsWith(`${base}/tools/lyrics`) ||
 			page.url.pathname.startsWith(`${base}/downloads`) ||
 			page.url.pathname.startsWith(`${base}/settings`) ||
 			page.url.pathname.startsWith(`${base}/profile`)
@@ -88,7 +89,9 @@
 
 	const menuItems = $derived([
 		{ href: `${base}/`, label: 'Home' },
+		{ href: `${base}/tools/`, label: 'Tools' },
 		{ href: `${base}/studio/`, label: 'Live Studio' },
+		{ href: `${base}/tools/lyrics/`, label: 'Lyrics Finder' },
 		{ href: `${base}/profile/`, label: 'My Profile' },
 		{ href: `${base}/downloads/`, label: 'Download Center' },
 		{ href: `${base}/settings/`, label: 'Settings' },
@@ -219,7 +222,7 @@
 					Install App
 				</button>
 			{/if}
-			<a class="btn btn-primary studio-cta" href={`${base}/studio/`}>Open Studio</a>
+			<a class="btn btn-primary studio-cta" href={`${base}/tools/`}>Tools</a>
 
 			{#if !currentUser && authChecked}
 				<a class="btn btn-secondary" href={`${base}/login/`}>Sign In</a>
