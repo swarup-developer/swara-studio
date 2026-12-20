@@ -2,7 +2,7 @@ import { base } from '$app/paths';
 
 export interface InstrumentMeta {
 	label: string;
-	kind: 'splendid' | 'ep' | 'soundfont' | 'recordings';
+	kind: 'splendid' | 'ep' | 'soundfont' | 'recordings' | 'drums';
 	sfName?: string;
 	credit: string;
 }
@@ -58,6 +58,11 @@ export const INSTRUMENT_CATALOG: Record<string, InstrumentMeta> = {
 		label: 'Indian Sitar (Raikar recordings)', kind: 'recordings',
 		credit: 'Dr. Narayan Bhagawan Raikar, CC0. Requires the server sample bank.'
 	},
+	'drum-kit': {
+		label: 'Studio Drum Kit (Percussion)',
+		kind: 'drums',
+		credit: 'Built-in multi-voice Kick, Snare, Hi-Hat, Tom, Clap & Crash percussion engine (GM MIDI 35–51).'
+	},
 };
 
 type SampledInstrument = {
@@ -106,8 +111,88 @@ async function createRecordingInstrument(ctx: BaseAudioContext, destination: Aud
 	};
 }
 
+function createDrumKitInstrument(ctx: BaseAudioContext, destination: AudioNode): SampledInstrument {
+	const noiseLength = Math.floor(ctx.sampleRate * 0.5);
+	const noiseBuffer = ctx.createBuffer(1, noiseLength, ctx.sampleRate);
+	const data = noiseBuffer.getChannelData(0);
+	for (let i = 0; i < noiseLength; i++) data[i] = Math.random() * 2 - 1;
+	const active = new Set<AudioScheduledSourceNode>();
+	const track = (node: AudioScheduledSourceNode) => {
+		active.add(node);
+		node.onended = () => active.delete(node);
+	};
+	return {
+		load: Promise.resolve(),
+		start({ note, time = ctx.currentTime, velocity = 100 }) {
+			const vel = Math.max(0.15, Math.min(1, velocity / 127));
+			const n = note % 128;
+			if (n === 35 || n === 36 || n === 60) {
+				// Kick drum
+				const osc = ctx.createOscillator();
+				const gain = ctx.createGain();
+				osc.type = 'sine';
+				osc.frequency.setValueAtTime(145, time);
+				osc.frequency.exponentialRampToValueAtTime(42, time + 0.14);
+				gain.gain.setValueAtTime(0.95 * vel, time);
+				gain.gain.exponentialRampToValueAtTime(0.001, time + 0.32);
+				osc.connect(gain); gain.connect(destination);
+				track(osc); osc.start(time); osc.stop(time + 0.34);
+			} else if (n === 38 || n === 40 || n === 39 || n === 62) {
+				// Snare / Clap
+				const src = ctx.createBufferSource();
+				src.buffer = noiseBuffer;
+				const filter = ctx.createBiquadFilter();
+				filter.type = 'bandpass';
+				filter.frequency.value = n === 39 ? 1600 : 1200;
+				filter.Q.value = 0.8;
+				const gain = ctx.createGain();
+				gain.gain.setValueAtTime(0.65 * vel, time);
+				gain.gain.exponentialRampToValueAtTime(0.001, time + (n === 39 ? 0.18 : 0.22));
+				src.connect(filter); filter.connect(gain); gain.connect(destination);
+				track(src); src.start(time); src.stop(time + 0.24);
+				const body = ctx.createOscillator();
+				const bg = ctx.createGain();
+				body.type = 'triangle';
+				body.frequency.setValueAtTime(185, time);
+				body.frequency.exponentialRampToValueAtTime(95, time + 0.09);
+				bg.gain.setValueAtTime(0.42 * vel, time);
+				bg.gain.exponentialRampToValueAtTime(0.001, time + 0.12);
+				body.connect(bg); bg.connect(destination);
+				track(body); body.start(time); body.stop(time + 0.14);
+			} else if (n === 42 || n === 44 || n === 46 || n === 49 || n === 51) {
+				// Hi-Hat (closed/open) & Crash/Ride
+				const src = ctx.createBufferSource();
+				src.buffer = noiseBuffer;
+				const hp = ctx.createBiquadFilter();
+				hp.type = 'highpass';
+				hp.frequency.value = n === 49 ? 5200 : 7500;
+				const dur = n === 49 ? 0.5 : n === 46 || n === 51 ? 0.28 : 0.075;
+				const gain = ctx.createGain();
+				gain.gain.setValueAtTime((n === 49 ? 0.42 : 0.32) * vel, time);
+				gain.gain.exponentialRampToValueAtTime(0.001, time + dur);
+				src.connect(hp); hp.connect(gain); gain.connect(destination);
+				track(src); src.start(time); src.stop(time + dur + 0.02);
+			} else {
+				// Toms mapped across remaining pitches
+				const baseFreq = 90 + ((n % 12) * 14);
+				const osc = ctx.createOscillator();
+				const gain = ctx.createGain();
+				osc.type = 'sine';
+				osc.frequency.setValueAtTime(baseFreq * 1.45, time);
+				osc.frequency.exponentialRampToValueAtTime(baseFreq * 0.65, time + 0.2);
+				gain.gain.setValueAtTime(0.7 * vel, time);
+				gain.gain.exponentialRampToValueAtTime(0.001, time + 0.26);
+				osc.connect(gain); gain.connect(destination);
+				track(osc); osc.start(time); osc.stop(time + 0.28);
+			}
+		},
+		stopAll() { for (const s of active) { try { s.stop(); } catch {} } active.clear(); }
+	};
+}
+
 async function loadSampledInstrument(ctx: BaseAudioContext, destination: AudioNode, id: string): Promise<SampledInstrument> {
 	const meta = INSTRUMENT_CATALOG[id] ?? INSTRUMENT_CATALOG['splendid-grand'];
+	if (meta.kind === 'drums') return createDrumKitInstrument(ctx, destination);
 	if (meta.kind === 'recordings') return createRecordingInstrument(ctx, destination, id);
 	const smplr = await import('smplr');
 	const context = ctx as AudioContext;

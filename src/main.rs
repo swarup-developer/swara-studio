@@ -1201,6 +1201,314 @@ async fn submit_contact(
     ))
 }
 
+#[derive(Deserialize)]
+struct CrmNoteRequest {
+    target_type: String,
+    target_id: String,
+    note: String,
+}
+
+#[derive(Deserialize)]
+struct CrmReplyRequest {
+    target_type: String,
+    target_id: String,
+    recipient_email: String,
+    subject: String,
+    body: String,
+}
+
+fn is_valid_crm_target(t: &str) -> bool {
+    matches!(t, "contact" | "report" | "user")
+}
+
+fn csv_escape(s: &str) -> String {
+    let clean = s.replace('\r', " ").replace('\n', " ");
+    let guarded = if clean.starts_with(['=', '+', '-', '@']) {
+        format!("'{clean}")
+    } else {
+        clean
+    };
+    format!("\"{}\"", guarded.replace('"', "\"\""))
+}
+
+async fn admin_crm_leads(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<db::CrmLeadRow>>, (StatusCode, Json<serde_json::Value>)> {
+    let user = require_user(&state, &headers)?;
+    if user.role != "owner" && user.role != "writer" {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "error": "Staff access required for CRM." })),
+        ));
+    }
+    let conn = state.db.lock().map_err(|_| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": "Database lock failed." })),
+        )
+    })?;
+    let rows = db::list_crm_leads(&conn).map_err(|_| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": "Failed to load CRM leads." })),
+        )
+    })?;
+    Ok(Json(rows))
+}
+
+async fn admin_crm_add_note(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<CrmNoteRequest>,
+) -> Result<(StatusCode, Json<db::CrmNoteRow>), (StatusCode, Json<serde_json::Value>)> {
+    let user = require_user(&state, &headers)?;
+    if user.role != "owner" && user.role != "writer" {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "error": "Staff access required." })),
+        ));
+    }
+    let t = req.target_type.trim().to_ascii_lowercase();
+    let note = req.note.trim();
+    if !is_valid_crm_target(&t) || req.target_id.trim().is_empty() || note.is_empty() || note.len() > 4000 {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "Valid target and note (1-4000 chars) required." })),
+        ));
+    }
+    let conn = state.db.lock().map_err(|_| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": "Database lock failed." })),
+        )
+    })?;
+    let row = db::add_crm_note(&conn, &t, req.target_id.trim(), &user.display_name, note, unix_now())
+        .map_err(|_| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": "Failed to save note." })),
+            )
+        })?;
+    Ok((StatusCode::CREATED, Json(row)))
+}
+
+async fn admin_crm_notes(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((target_type, target_id)): Path<(String, String)>,
+) -> Result<Json<Vec<db::CrmNoteRow>>, (StatusCode, Json<serde_json::Value>)> {
+    let user = require_user(&state, &headers)?;
+    if user.role != "owner" && user.role != "writer" {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "error": "Staff access required." })),
+        ));
+    }
+    let t = target_type.trim().to_ascii_lowercase();
+    if !is_valid_crm_target(&t) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "Invalid CRM target type." })),
+        ));
+    }
+    let conn = state.db.lock().map_err(|_| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": "Database lock failed." })),
+        )
+    })?;
+    let rows = db::list_crm_notes(&conn, &t, target_id.trim()).map_err(|_| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": "Failed to load notes." })),
+        )
+    })?;
+    Ok(Json(rows))
+}
+
+async fn send_smtp_email(
+    to_email: String,
+    subject: String,
+    body: String,
+) -> Result<(), String> {
+    let host = std::env::var("SMTP_HOST").unwrap_or_else(|_| "127.0.0.1".to_string());
+    let port: u16 = std::env::var("SMTP_PORT")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(25);
+    let from_email = std::env::var("SMTP_FROM").unwrap_or_else(|_| "support@swarupbaral.in".to_string());
+    let smtp_user = std::env::var("SMTP_USER").unwrap_or_default();
+    let smtp_pass = std::env::var("SMTP_PASS").unwrap_or_default();
+
+    let payload = serde_json::json!({
+        "host": host,
+        "port": port,
+        "from": from_email,
+        "to": to_email,
+        "subject": subject,
+        "body": body,
+        "user": smtp_user,
+        "pass": smtp_pass,
+    })
+    .to_string();
+
+    tokio::task::spawn_blocking(move || {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+        let py = r#"
+import sys, json, smtplib
+from email.message import EmailMessage
+d = json.load(sys.stdin)
+msg = EmailMessage()
+msg["From"] = d["from"]
+msg["To"] = d["to"]
+msg["Subject"] = d["subject"]
+msg.set_content(d["body"])
+port = int(d["port"])
+if port == 465:
+    s = smtplib.SMTP_SSL(d["host"], port, timeout=15)
+else:
+    s = smtplib.SMTP(d["host"], port, timeout=15)
+    if port == 587:
+        s.starttls()
+if d.get("user") and d.get("pass"):
+    s.login(d["user"], d["pass"])
+s.send_message(msg)
+s.quit()
+"#;
+        let mut child = Command::new("python3")
+            .arg("-c")
+            .arg(py)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("Failed to launch mailer: {e}"))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin
+                .write_all(payload.as_bytes())
+                .map_err(|e| format!("Failed to pass email payload: {e}"))?;
+        }
+        let out = child
+            .wait_with_output()
+            .map_err(|e| format!("Mailer failed: {e}"))?;
+        if out.status.success() {
+            Ok(())
+        } else {
+            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            Err(if err.is_empty() {
+                "SMTP delivery failed".to_string()
+            } else {
+                err
+            })
+        }
+    })
+    .await
+    .map_err(|e| format!("Mailer task error: {e}"))?
+}
+
+async fn admin_crm_reply(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<CrmReplyRequest>,
+) -> Result<Json<db::EmailReplyRow>, (StatusCode, Json<serde_json::Value>)> {
+    let user = require_user(&state, &headers)?;
+    if user.role != "owner" {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "error": "Only the owner can send outbound email replies." })),
+        ));
+    }
+    let t = req.target_type.trim().to_ascii_lowercase();
+    let to = req.recipient_email.trim().to_string();
+    let subj = req.subject.trim().to_string();
+    let body = req.body.trim().to_string();
+    if !is_valid_crm_target(&t) || !to.contains('@') || to.contains(['\r', '\n']) || subj.is_empty() || body.is_empty() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "Valid target, recipient email, subject, and reply body are required." })),
+        ));
+    }
+    let delivery = send_smtp_email(to.clone(), subj.clone(), body.clone()).await;
+    let (status, err_detail) = match &delivery {
+        Ok(()) => ("sent", None),
+        Err(e) => ("failed", Some(e.as_str())),
+    };
+    let conn = state.db.lock().map_err(|_| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": "Database lock failed." })),
+        )
+    })?;
+    let row = db::log_email_reply(
+        &conn,
+        &t,
+        req.target_id.trim(),
+        &to,
+        &subj,
+        &body,
+        &user.display_name,
+        status,
+        err_detail,
+        unix_now(),
+    )
+    .map_err(|_| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": "Failed to log reply." })),
+        )
+    })?;
+    Ok(Json(row))
+}
+
+async fn admin_crm_export_csv(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<([(header::HeaderName, &'static str); 2], String), (StatusCode, Json<serde_json::Value>)> {
+    let user = require_user(&state, &headers)?;
+    if user.role != "owner" {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "error": "Owner access required to export CRM CSV." })),
+        ));
+    }
+    let conn = state.db.lock().map_err(|_| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": "Database lock failed." })),
+        )
+    })?;
+    let leads = db::list_crm_leads(&conn).map_err(|_| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": "Failed to export CRM leads." })),
+        )
+    })?;
+    let mut csv = String::from("type,id,name,email,subject,status,notes,replies,created_at\n");
+    for l in leads {
+        csv.push_str(&format!(
+            "{},{},{},{},{},{},{},{},{}\n",
+            csv_escape(&l.target_type),
+            csv_escape(&l.target_id),
+            csv_escape(&l.name),
+            csv_escape(&l.email),
+            csv_escape(&l.subject),
+            csv_escape(&l.status),
+            l.note_count,
+            l.reply_count,
+            l.created_at
+        ));
+    }
+    Ok((
+        [
+            (header::CONTENT_TYPE, "text/csv; charset=utf-8"),
+            (header::CONTENT_DISPOSITION, "attachment; filename=\"swara-crm-leads.csv\""),
+        ],
+        csv,
+    ))
+}
+
 async fn stats(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1788,6 +2096,11 @@ async fn main() {
         .route("/api/reports/policy", get(dmca_policy))
         .route("/api/contact", post(submit_contact))
         .route("/api/admin/stats", get(stats))
+        .route("/api/admin/crm/leads", get(admin_crm_leads))
+        .route("/api/admin/crm/notes", post(admin_crm_add_note))
+        .route("/api/admin/crm/notes/:target_type/:target_id", get(admin_crm_notes))
+        .route("/api/admin/crm/reply", post(admin_crm_reply))
+        .route("/api/admin/crm/export.csv", get(admin_crm_export_csv))
         .fallback_service(
             ServeDir::new("frontend/build")
                 .not_found_service(ServeFile::new("frontend/build/200.html")),

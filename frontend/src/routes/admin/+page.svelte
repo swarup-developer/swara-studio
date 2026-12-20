@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { base } from '$app/paths';
+	import AdminCrm from '$lib/components/AdminCrm.svelte';
 
 	interface HelpArticle {
 		slug: string;
@@ -58,7 +59,7 @@
 		total_blog_posts: number;
 	}
 
-	type AdminTab = 'overview' | 'blog' | 'articles' | 'inbox' | 'users' | 'settings';
+	type AdminTab = 'overview' | 'blog' | 'articles' | 'inbox' | 'crm' | 'users' | 'settings';
 
 	let token = $state('');
 	let signedInUser = $state('');
@@ -371,6 +372,7 @@
 			<button type="button" class={['tab-btn', activeTab === 'articles' && 'active']} onclick={() => (activeTab = 'articles')}>Help Articles ({articles.length})</button>
 			{#if signedInRole === 'owner'}
 				<button type="button" class={['tab-btn', activeTab === 'inbox' && 'active']} onclick={() => (activeTab = 'inbox')}>Inbox ({reports.length + contacts.length})</button>
+				<button type="button" class={['tab-btn', activeTab === 'crm' && 'active']} onclick={() => (activeTab = 'crm')}>CRM &amp; Email</button>
 				<button type="button" class={['tab-btn', activeTab === 'users' && 'active']} onclick={() => (activeTab = 'users')}>Users ({users.length})</button>
 				<button type="button" class={['tab-btn', activeTab === 'settings' && 'active']} onclick={() => (activeTab = 'settings')}>Site Settings</button>
 			{/if}
@@ -488,6 +490,10 @@
 					{/each}
 				</ul>
 			</section>
+		{/if}
+
+		{#if activeTab === 'crm' && (signedInRole === 'owner' || signedInRole === 'writer')}
+			<AdminCrm {token} role={signedInRole} />
 		{/if}
 
 		{#if activeTab === 'inbox' && signedInRole === 'owner'}

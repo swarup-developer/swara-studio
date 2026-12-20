@@ -43,8 +43,7 @@ jobs:
           ssh-keyscan -H server.swarupbaral.in >> ~/.ssh/known_hosts
 
           HOST="titanium@server.swarupbaral.in"
-          STAGE='$HOME/.swara-gh-deploy'
-          ssh -i ~/.ssh/id_ed25519 "$HOST" "mkdir -p $STAGE/frontend/build $HOME/swara-studio/target/release"
+          ssh -i ~/.ssh/id_ed25519 "$HOST" 'mkdir -p "$HOME/.swara-gh-deploy/frontend/build" "$HOME/swara-studio/target/release"'
 
           rsync -az --delete -e "ssh -i ~/.ssh/id_ed25519" \
             --exclude=samples \

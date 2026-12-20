@@ -186,6 +186,18 @@ pub fn init_db(db_path: &str, now_unix: i64) -> Result<(Connection, Option<Strin
     }
     let conn = Connection::open(db_path)?;
 
+    // High-concurrency SQLite tuning for 1,000-2,000+ concurrent users
+    conn.execute_batch(
+        "
+        PRAGMA journal_mode = WAL;
+        PRAGMA synchronous = NORMAL;
+        PRAGMA busy_timeout = 5000;
+        PRAGMA temp_store = MEMORY;
+        PRAGMA cache_size = -64000;
+        PRAGMA foreign_keys = ON;
+        ",
+    )?;
+
     conn.execute_batch(
         "
         CREATE TABLE IF NOT EXISTS users (
@@ -206,6 +218,33 @@ pub fn init_db(db_path: &str, now_unix: i64) -> Result<(Connection, Option<Strin
             expires_at INTEGER NOT NULL,
             created_at INTEGER NOT NULL
         );
+
+        CREATE TABLE IF NOT EXISTS crm_notes (
+            id TEXT PRIMARY KEY,
+            target_type TEXT NOT NULL,
+            target_id TEXT NOT NULL,
+            author TEXT NOT NULL,
+            note TEXT NOT NULL,
+            created_at INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS email_replies (
+            id TEXT PRIMARY KEY,
+            target_type TEXT NOT NULL,
+            target_id TEXT NOT NULL,
+            recipient_email TEXT NOT NULL,
+            subject TEXT NOT NULL,
+            body TEXT NOT NULL,
+            sent_by TEXT NOT NULL,
+            delivery_status TEXT NOT NULL,
+            error_detail TEXT,
+            created_at INTEGER NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires_at);
+        CREATE INDEX IF NOT EXISTS idx_users_role ON users(role);
+        CREATE INDEX IF NOT EXISTS idx_crm_notes_target ON crm_notes(target_type, target_id);
+        CREATE INDEX IF NOT EXISTS idx_email_replies_target ON email_replies(target_type, target_id);
 
         CREATE TABLE IF NOT EXISTS help_articles (
             slug TEXT PRIMARY KEY,
@@ -893,4 +932,166 @@ pub fn counts(conn: &Connection) -> Result<ReportSummary> {
         total_users,
         total_blog_posts,
     })
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct CrmNoteRow {
+    pub id: String,
+    pub target_type: String,
+    pub target_id: String,
+    pub author: String,
+    pub note: String,
+    pub created_at: i64,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct EmailReplyRow {
+    pub id: String,
+    pub target_type: String,
+    pub target_id: String,
+    pub recipient_email: String,
+    pub subject: String,
+    pub body: String,
+    pub sent_by: String,
+    pub delivery_status: String,
+    pub error_detail: Option<String>,
+    pub created_at: i64,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct CrmLeadRow {
+    pub target_type: String,
+    pub target_id: String,
+    pub name: String,
+    pub email: String,
+    pub subject: String,
+    pub status: String,
+    pub created_at: i64,
+    pub note_count: i64,
+    pub reply_count: i64,
+}
+
+pub fn add_crm_note(
+    conn: &Connection,
+    target_type: &str,
+    target_id: &str,
+    author: &str,
+    note: &str,
+    now_unix: i64,
+) -> Result<CrmNoteRow> {
+    let id = format!("note-{}", random_hex(8));
+    conn.execute(
+        "INSERT INTO crm_notes (id, target_type, target_id, author, note, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![id, target_type, target_id, author, note, now_unix],
+    )?;
+    Ok(CrmNoteRow {
+        id,
+        target_type: target_type.to_string(),
+        target_id: target_id.to_string(),
+        author: author.to_string(),
+        note: note.to_string(),
+        created_at: now_unix,
+    })
+}
+
+pub fn list_crm_notes(
+    conn: &Connection,
+    target_type: &str,
+    target_id: &str,
+) -> Result<Vec<CrmNoteRow>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, target_type, target_id, author, note, created_at
+         FROM crm_notes WHERE target_type = ?1 AND target_id = ?2
+         ORDER BY created_at DESC",
+    )?;
+    let rows = stmt.query_map(params![target_type, target_id], |r| {
+        Ok(CrmNoteRow {
+            id: r.get(0)?,
+            target_type: r.get(1)?,
+            target_id: r.get(2)?,
+            author: r.get(3)?,
+            note: r.get(4)?,
+            created_at: r.get(5)?,
+        })
+    })?;
+    rows.collect()
+}
+
+pub fn log_email_reply(
+    conn: &Connection,
+    target_type: &str,
+    target_id: &str,
+    recipient_email: &str,
+    subject: &str,
+    body: &str,
+    sent_by: &str,
+    delivery_status: &str,
+    error_detail: Option<&str>,
+    now_unix: i64,
+) -> Result<EmailReplyRow> {
+    let id = format!("reply-{}", random_hex(8));
+    conn.execute(
+        "INSERT INTO email_replies
+         (id, target_type, target_id, recipient_email, subject, body, sent_by, delivery_status, error_detail, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        params![
+            id,
+            target_type,
+            target_id,
+            recipient_email,
+            subject,
+            body,
+            sent_by,
+            delivery_status,
+            error_detail,
+            now_unix
+        ],
+    )?;
+    Ok(EmailReplyRow {
+        id,
+        target_type: target_type.to_string(),
+        target_id: target_id.to_string(),
+        recipient_email: recipient_email.to_string(),
+        subject: subject.to_string(),
+        body: body.to_string(),
+        sent_by: sent_by.to_string(),
+        delivery_status: delivery_status.to_string(),
+        error_detail: error_detail.map(str::to_string),
+        created_at: now_unix,
+    })
+}
+
+pub fn list_crm_leads(conn: &Connection) -> Result<Vec<CrmLeadRow>> {
+    let mut stmt = conn.prepare(
+        "SELECT 'contact', c.id, c.name, c.email, c.subject, c.status, c.created_at,
+                (SELECT COUNT(*) FROM crm_notes n WHERE n.target_type = 'contact' AND n.target_id = c.id),
+                (SELECT COUNT(*) FROM email_replies e WHERE e.target_type = 'contact' AND e.target_id = c.id)
+         FROM contact_messages c
+         UNION ALL
+         SELECT 'report', r.id, r.reporter_name, r.reporter_email, r.kind || ': ' || r.target_ref, r.status, r.created_at,
+                (SELECT COUNT(*) FROM crm_notes n WHERE n.target_type = 'report' AND n.target_id = r.id),
+                (SELECT COUNT(*) FROM email_replies e WHERE e.target_type = 'report' AND e.target_id = r.id)
+         FROM reports r
+         UNION ALL
+         SELECT 'user', u.username, u.display_name, u.username, 'Role: ' || u.role, u.role, u.created_at,
+                (SELECT COUNT(*) FROM crm_notes n WHERE n.target_type = 'user' AND n.target_id = u.username),
+                (SELECT COUNT(*) FROM email_replies e WHERE e.target_type = 'user' AND e.target_id = u.username)
+         FROM users u
+         ORDER BY 7 DESC",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        Ok(CrmLeadRow {
+            target_type: r.get(0)?,
+            target_id: r.get(1)?,
+            name: r.get(2)?,
+            email: r.get(3)?,
+            subject: r.get(4)?,
+            status: r.get(5)?,
+            created_at: r.get(6)?,
+            note_count: r.get(7)?,
+            reply_count: r.get(8)?,
+        })
+    })?;
+    rows.collect()
 }
