@@ -175,7 +175,7 @@
 		statusText = 'Pattern cleared.';
 	}
 
-	async function copyAsStudioNotes() {
+	function buildPatternText(): string {
 		const tokens: string[] = [];
 		for (let c = 0; c < STEPS; c++) {
 			const hits = TRACKS.filter((_, r) => grid[r][c]).map((t) => t.note);
@@ -183,14 +183,34 @@
 			else if (hits.length === 1) tokens.push(`${hits[0]}:0.25`);
 			else tokens.push(`[${hits.join(' ')}]:0.25`);
 		}
-		const text = `// Drum Pattern (${bpm} BPM)\n${tokens.join(' ')}`;
+		return tokens.join(' ');
+	}
+
+	async function copyAsStudioNotes() {
+		const text = `// Drum Pattern (${bpm} BPM)\n${buildPatternText()}`;
 		try {
 			await navigator.clipboard.writeText(text);
-			statusText = 'Copied pattern as Studio notes! Paste it into Live Studio with Drum Kit selected.';
+			statusText = `Copied pattern (${bpm} BPM). Use "Open in Studio" to load notes and tempo automatically.`;
 		} catch {
 			statusText = text;
 		}
 	}
+
+	const studioBeatLink = $derived.by(() => {
+		if (typeof btoa === 'undefined') return `${base}/studio/`;
+		try {
+			const payload = btoa(
+				unescape(
+					encodeURIComponent(
+						JSON.stringify({ n: buildPatternText(), b: bpm, i: 'drum-kit', t: 0, r: 60 })
+					)
+				)
+			);
+			return `${base}/studio/#score=${payload}`;
+		} catch {
+			return `${base}/studio/`;
+		}
+	});
 
 	$effect(() => {
 		return () => {
@@ -219,6 +239,7 @@
 			<button type="button" class="btn btn-primary" onclick={togglePlay}>{playing ? 'Stop' : 'Play Loop'}</button>
 			<button type="button" class="btn" onclick={clearGrid}>Clear</button>
 			<button type="button" class="btn btn-secondary" onclick={() => void copyAsStudioNotes()}>Copy for Studio</button>
+			<a class="btn btn-secondary" href={studioBeatLink}>Open in Studio</a>
 		</div>
 		<label class="bpm-ctrl">
 			<span>BPM: <strong>{bpm}</strong></span>

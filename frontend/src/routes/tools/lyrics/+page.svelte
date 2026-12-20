@@ -222,7 +222,17 @@
 	{#if results.length > 0}
 		<div class="results-toolbar">
 			<label class="toggle-synced">
-				<input type="checkbox" bind:checked={syncedOnly} />
+				<input
+					type="checkbox"
+					bind:checked={syncedOnly}
+					onchange={() => {
+						if (syncedOnly && selected && !selected.syncedLyrics) {
+							const firstSynced = results.find((t) => Boolean(t.syncedLyrics)) ?? null;
+							selected = firstSynced;
+							if (firstSynced) viewMode = 'synced';
+						}
+					}}
+				/>
 				<span>Synced LRC only ({results.filter((t) => Boolean(t.syncedLyrics)).length})</span>
 			</label>
 			<small class="muted">Showing {filteredResults.length} of {results.length} results</small>

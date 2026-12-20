@@ -332,13 +332,36 @@ fn emit_notification(kind: &str, id: &str, summary: &str) {
     eprintln!("[NOTIFY:{kind}] id={id:?}");
 }
 
-async fn health(State(state): State<AppState>) -> Json<HealthResponse> {
-    Json(HealthResponse {
-        status: "ok",
-        database: "sqlite",
-        rate_limit: "active",
-        uptime_sec: (unix_now() - state.started_at).max(0),
-    })
+async fn health(
+    State(state): State<AppState>,
+) -> (StatusCode, Json<HealthResponse>) {
+    let db_ok = state
+        .db
+        .lock()
+        .ok()
+        .and_then(|conn| conn.query_row("SELECT 1", [], |r| r.get::<_, i64>(0)).ok())
+        == Some(1);
+    if db_ok {
+        (
+            StatusCode::OK,
+            Json(HealthResponse {
+                status: "ok",
+                database: "sqlite",
+                rate_limit: "active",
+                uptime_sec: (unix_now() - state.started_at).max(0),
+            }),
+        )
+    } else {
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(HealthResponse {
+                status: "degraded",
+                database: "unavailable",
+                rate_limit: "active",
+                uptime_sec: (unix_now() - state.started_at).max(0),
+            }),
+        )
+    }
 }
 
 async fn get_instruments() -> Json<Vec<music::InstrumentInfo>> {

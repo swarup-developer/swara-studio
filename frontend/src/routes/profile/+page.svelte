@@ -168,19 +168,29 @@
 		await goto(`${base}/login/`, { replaceState: true });
 	}
 
-	onMount(async () => {
+	async function syncProfile() {
 		const { user: u, transientError } = await fetchAuthStatus();
 		if (transientError) {
 			errorText = 'Could not verify your session due to a temporary connection issue. Please refresh.';
 			return;
 		}
 		if (!u) {
+			user = null;
+			projects = [];
 			await goto(`${base}/login/?next=${encodeURIComponent(`${base}/profile/`)}`, { replaceState: true });
 			return;
 		}
+		const changedUser = user?.username !== u.username;
 		user = u;
 		displayName = u.display_name;
-		await loadProjects();
+		if (changedUser) await loadProjects();
+	}
+
+	onMount(() => {
+		void syncProfile();
+		const onAuth = () => void syncProfile();
+		window.addEventListener('swara-auth-changed', onAuth);
+		return () => window.removeEventListener('swara-auth-changed', onAuth);
 	});
 </script>
 

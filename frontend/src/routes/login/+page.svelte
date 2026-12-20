@@ -17,8 +17,8 @@
 	let googleAttempt: AbortController | undefined;
 	let active = true;
 
-	async function finishAuth(token: string) {
-		setStoredToken(token);
+	async function finishAuth(token?: string) {
+		if (token) setStoredToken(token);
 		const params = new URLSearchParams(location.search);
 		const next = params.get('next');
 		let pendingHash = '';
@@ -140,7 +140,7 @@
 			const existing = await fetchCurrentUser();
 			if (!active) return;
 			if (existing) {
-				await goto(`${base}/`, { replaceState: true });
+				await finishAuth('');
 				return;
 			}
 			await initializeGoogle();
