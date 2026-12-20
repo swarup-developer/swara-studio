@@ -1,0 +1,24 @@
+{
+  "name": "swara-studio-frontend",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite dev",
+    "build": "vite build",
+    "preview": "vite preview",
+    "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json"
+  },
+  "dependencies": {
+    "smplr": "^0.16.4"
+  },
+  "devDependencies": {
+    "@sveltejs/adapter-static": "3.0.6",
+    "@sveltejs/kit": "2.15.2",
+    "@sveltejs/vite-plugin-svelte": "4.0.4",
+    "svelte": "5.19.9",
+    "svelte-check": "^4.1.0",
+    "typescript": "5.7.2",
+    "vite": "6.0.3"
+  }
+}

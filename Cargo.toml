@@ -1,0 +1,38 @@
+[package]
+name = "swara-studio"
+version = "0.1.0"
+edition = "2021"
+description = "Accessible, multi-instrument note player & piano studio (Western + Sargam)"
+license = "MIT"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = []
+serde = ["dep:serde"]
+wasm = ["dep:wasm-bindgen", "serde", "dep:serde_json"]
+server = [
+    "dep:tokio",
+    "dep:axum",
+    "dep:tower-http",
+    "serde",
+    "dep:serde_json",
+    "dep:rusqlite",
+    "dep:sha2",
+]
+
+[dependencies]
+serde = { version = "1", features = ["derive"], optional = true }
+serde_json = { version = "1", optional = true }
+wasm-bindgen = { version = "0.2", optional = true }
+tokio = { version = "1", features = ["rt-multi-thread", "macros"], optional = true }
+axum = { version = "0.7", optional = true }
+tower-http = { version = "0.5", features = ["fs", "cors"], optional = true }
+rusqlite = { version = "0.32", features = ["bundled"], optional = true }
+sha2 = { version = "0.10", optional = true }
+
+[[bin]]
+name = "swara-server"
+path = "src/main.rs"
+required-features = ["server"]

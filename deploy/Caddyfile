@@ -1,0 +1,18 @@
+# Standalone site block for Swara Studio:
+studio.swarupbaral.in {
+	log_skip
+	request_body {
+		max_size 5MB
+	}
+	reverse_proxy 127.0.0.1:8095 {
+		transport http {
+			read_timeout 60s
+		}
+	}
+}
+
+# Inside `server.swarupbaral.in { route { ... } }`, replace the old `/swara-studio` proxy with:
+redir /swara-studio https://studio.swarupbaral.in/ 301
+handle_path /swara-studio/* {
+	redir https://studio.swarupbaral.in{uri} 301
+}

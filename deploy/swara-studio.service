@@ -1,0 +1,18 @@
+[Unit]
+Description=Swara Studio Server (SQLite + Svelte 5 static build)
+After=network.target
+
+[Service]
+Type=simple
+User=titanium
+WorkingDirectory=/home/titanium/swara-studio
+Environment=PORT=8095
+Environment=SWARA_DB_PATH=/home/titanium/swara-studio/data/swara.db
+Environment=SWARA_ALLOWED_ORIGIN=https://studio.swarupbaral.in
+EnvironmentFile=-/home/titanium/swara-studio/data/admin.env
+ExecStart=/home/titanium/swara-studio/target/release/swara-server
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

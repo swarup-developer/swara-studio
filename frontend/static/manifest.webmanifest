@@ -1,0 +1,19 @@
+{
+	"name": "Swara Studio — Accessible Music Studio",
+	"short_name": "Swara Studio",
+	"description": "Write notes in Western or Indian Sargam format and play them on real acoustic Grand Piano, Guitar, Flute, and Strings.",
+	"start_url": "/",
+	"scope": "/",
+	"display": "standalone",
+	"orientation": "any",
+	"background_color": "#0b0d12",
+	"theme_color": "#0b0d12",
+	"icons": [
+		{
+			"src": "/icon.svg",
+			"sizes": "any",
+			"type": "image/svg+xml",
+			"purpose": "any maskable"
+		}
+	]
+}

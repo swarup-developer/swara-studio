@@ -1,0 +1,42 @@
+SWARA STUDIO SOURCE-AVAILABLE PROPRIETARY LICENSE
+Version 1.0 — Copyright (c) 2026 Swarup Baral. All Rights Reserved.
+
+1. Ownership
+This repository, including all source code, designs, documentation, assets,
+and branding ("Software"), is the exclusive intellectual property of
+Swarup Baral ("Copyright Holder").
+
+2. Permitted Uses (Contribution Only)
+You are granted a limited, non-exclusive, revocable permission ONLY to:
+  (a) View and read the Software publicly on GitHub;
+  (b) Fork and clone the Software solely to develop bug fixes, improvements,
+      or features intended to be submitted back as a Pull Request to the
+      official Swara Studio repository.
+
+3. Prohibited Uses
+Except as expressly permitted in Section 2 or with prior written permission
+from the Copyright Holder, you may NOT:
+  (a) Copy, reproduce, redistribute, republish, sublicense, sell, rent, or
+      lease the Software or any substantial portion of it;
+  (b) Host, deploy, mirror, or operate the Software as a public, private, or
+      commercial website, app, or service;
+  (c) Create derivative works for redistribution or competing products;
+  (d) Remove or alter any copyright, attribution, or license notices.
+
+4. Contributions (Pull Requests)
+By submitting a Pull Request, patch, or other contribution to this repository,
+you grant the Copyright Holder a perpetual, worldwide, royalty-free, irrevocable
+license to use, modify, publish, distribute, and commercialize your
+contribution as part of Swara Studio.
+
+5. Third-Party Audio & Libraries
+Third-party open-source packages and recorded audio banks (such as Salamander
+Grand Piano V3 under CC BY 3.0 and Raikar Sitar under CC0) remain governed by
+their own respective licenses as attributed in README.md and sample manifests.
+
+6. No Warranty
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE, AND NONINFRINGEMENT.
+
+For licensing inquiries, please contact the Copyright Holder via GitHub.

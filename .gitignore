@@ -1,0 +1,22 @@
+# Rust
+target/
+Cargo.lock
+
+# Frontend (Bun / SvelteKit)
+frontend/node_modules/
+frontend/.svelte-kit/
+frontend/build/
+frontend/bun.lock
+frontend/bun.lockb
+
+# Runtime data & secrets
+data/
+*.db
+*.db-journal
+*.jsonl
+admin.env
+.env
+.env.*
+
+frontend/static/samples/
+__pycache__/
