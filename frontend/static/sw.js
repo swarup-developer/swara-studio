@@ -1,5 +1,5 @@
 // Swara Studio — Lightweight Offline-Friendly Service Worker
-const CACHE_NAME = 'swara-studio-v3';
+const CACHE_NAME = 'swara-studio-v4';
 const APP_SHELL = [
 	'/',
 	'/studio/',
