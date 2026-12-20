@@ -540,18 +540,7 @@ async fn auth_register(
     headers: HeaderMap,
     Json(req): Json<RegisterRequest>,
 ) -> Result<(StatusCode, Json<LoginResponse>), (StatusCode, Json<serde_json::Value>)> {
-    let ip = headers
-        .get("x-forwarded-for")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.split(',').next())
-        .map(str::trim)
-        .unwrap_or("unknown");
-    if !check_rate_limit(&state, &format!("reg:{ip}"), 10, 60) {
-        return Err((
-            StatusCode::TOO_MANY_REQUESTS,
-            Json(serde_json::json!({ "error": "Too many registration attempts. Try again shortly." })),
-        ));
-    }
+    check_rate_limit(&state, &headers, "register", 10)?;
     let uname = req.username.trim().to_ascii_lowercase();
     let display = req.display_name.trim().to_string();
     if uname.len() < 3 || uname.len() > 120 || display.len() < 2 || req.password.len() < 8 {
