@@ -224,18 +224,48 @@ fn require_user(
             Json(serde_json::json!({ "error": "Please sign in first." })),
         )
     })?;
-    let sessions = state.sessions.lock().map_err(|_| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": "Session lock failed." })),
-        )
-    })?;
-    sessions.get(&token).filter(|s| s.expires_at > unix_now()).cloned().ok_or_else(|| {
-        (
-            StatusCode::UNAUTHORIZED,
-            Json(serde_json::json!({ "error": "Session expired or invalid. Please sign in again." })),
-        )
-    })
+    let now = unix_now();
+    {
+        let sessions = state.sessions.lock().map_err(|_| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": "Session lock failed." })),
+            )
+        })?;
+        if let Some(s) = sessions.get(&token).filter(|s| s.expires_at > now) {
+            return Ok(s.clone());
+        }
+    }
+    // Fall back to SQLite-persisted sessions so logins survive restarts/deploys.
+    let db_session = {
+        let conn = state.db.lock().map_err(|_| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": "Database lock failed." })),
+            )
+        })?;
+        db::load_session(&conn, &token, now).ok().flatten()
+    };
+    if let Some((username, display_name, role, expires_at)) = db_session {
+        let user = SessionUser {
+            username,
+            display_name,
+            role,
+            expires_at,
+        };
+        if let Ok(mut sessions) = state.sessions.lock() {
+            sessions.insert(token, user.clone());
+        }
+        return Ok(user);
+    }
+    Err((
+        StatusCode::UNAUTHORIZED,
+        Json(serde_json::json!({ "error": "Session expired or invalid. Please sign in again." })),
+    ))
+}
+
+fn is_staff_role(role: &str) -> bool {
+    matches!(role, "owner" | "writer" | "reader")
 }
 
 fn check_rate_limit(
@@ -388,8 +418,10 @@ async fn setup_info(
 
 async fn setup_complete(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Json(req): Json<SetupCompleteRequest>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    check_rate_limit(&state, &headers, "setup", 10)?;
     if req.password.len() < 8 {
         return Err((
             StatusCode::BAD_REQUEST,
@@ -428,12 +460,13 @@ async fn setup_complete(
     }
 }
 
-async fn admin_login(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Json(req): Json<LoginRequest>,
+async fn perform_login(
+    state: &AppState,
+    headers: &HeaderMap,
+    req: &LoginRequest,
+    require_staff: bool,
 ) -> Result<Json<LoginResponse>, (StatusCode, Json<serde_json::Value>)> {
-    check_rate_limit(&state, &headers, "login", 10)?;
+    check_rate_limit(state, headers, "login", 10)?;
     let uname = req.username.trim().to_lowercase();
     let authed = {
         let conn = state.db.lock().map_err(|_| {
@@ -442,12 +475,34 @@ async fn admin_login(
                 Json(serde_json::json!({ "error": "Database lock failed." })),
             )
         })?;
-        db::authenticate_user(&conn, &uname, &req.password).map_err(|_| {
+        let res = db::authenticate_user(&conn, &uname, &req.password).map_err(|_| {
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(serde_json::json!({ "error": "Login failed." })),
             )
-        })?
+        })?;
+        // Transparently upgrade legacy single-round SHA-256 hashes on successful login
+        if res.is_some() {
+            let needs_upgrade: Option<String> = conn
+                .query_row(
+                    "SELECT password_hash FROM users WHERE username = ?1",
+                    rusqlite::params![uname],
+                    |r| r.get(0),
+                )
+                .ok()
+                .flatten();
+            if needs_upgrade
+                .as_deref()
+                .is_some_and(|h| h.starts_with("sha256$"))
+            {
+                let upgraded = db::hash_password(&req.password);
+                let _ = conn.execute(
+                    "UPDATE users SET password_hash = ?1 WHERE username = ?2",
+                    rusqlite::params![upgraded, uname],
+                );
+            }
+        }
+        res
     };
 
     let (username, display_name, role) = authed.ok_or_else(|| {
@@ -457,23 +512,15 @@ async fn admin_login(
         )
     })?;
 
-    let token = format!("sw-{}-{}", unix_now(), db::random_hex(24));
-    let mut sessions = state.sessions.lock().map_err(|_| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": "Session lock failed." })),
-        )
-    })?;
-    sessions.retain(|_, s| s.expires_at > unix_now());
-    sessions.insert(
-        token.clone(),
-        SessionUser {
-            expires_at: unix_now() + 12 * 3600,
-            username: username.clone(),
-            display_name: display_name.clone(),
-            role: role.clone(),
-        },
-    );
+    if require_staff && !is_staff_role(&role) {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "error": "Staff or owner access is required for the Admin Console." })),
+        ));
+    }
+
+    let ttl = if require_staff { 12 * 3600 } else { 7 * 24 * 3600 };
+    let token = create_session_token(state, &username, &display_name, &role, ttl)?;
 
     Ok(Json(LoginResponse {
         ok: true,
@@ -484,6 +531,22 @@ async fn admin_login(
     }))
 }
 
+async fn admin_login(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<LoginRequest>,
+) -> Result<Json<LoginResponse>, (StatusCode, Json<serde_json::Value>)> {
+    perform_login(&state, &headers, &req, true).await
+}
+
+async fn member_login(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<LoginRequest>,
+) -> Result<Json<LoginResponse>, (StatusCode, Json<serde_json::Value>)> {
+    perform_login(&state, &headers, &req, false).await
+}
+
 async fn admin_logout(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -491,6 +554,9 @@ async fn admin_logout(
     if let Some(tok) = extract_bearer(&headers) {
         if let Ok(mut sessions) = state.sessions.lock() {
             sessions.remove(&tok);
+        }
+        if let Ok(conn) = state.db.lock() {
+            let _ = db::delete_session(&conn, &tok);
         }
     }
     Json(serde_json::json!({ "ok": true }))
@@ -515,18 +581,34 @@ fn create_session_token(
     role: &str,
     ttl_secs: i64,
 ) -> Result<String, (StatusCode, Json<serde_json::Value>)> {
-    let token = format!("sw-{}-{}", unix_now(), db::random_hex(24));
+    let now = unix_now();
+    let expires_at = now + ttl_secs;
+    let token = format!("sw-{now}-{}", db::random_hex(24));
+    {
+        let conn = state.db.lock().map_err(|_| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": "Database lock failed." })),
+            )
+        })?;
+        db::save_session(&conn, &token, username, display_name, role, expires_at, now).map_err(|_| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": "Failed to persist session." })),
+            )
+        })?;
+    }
     let mut sessions = state.sessions.lock().map_err(|_| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({ "error": "Session lock failed." })),
         )
     })?;
-    sessions.retain(|_, s| s.expires_at > unix_now());
+    sessions.retain(|_, s| s.expires_at > now);
     sessions.insert(
         token.clone(),
         SessionUser {
-            expires_at: unix_now() + ttl_secs,
+            expires_at,
             username: username.to_string(),
             display_name: display_name.to_string(),
             role: role.to_string(),
@@ -601,8 +683,10 @@ async fn auth_providers() -> Json<serde_json::Value> {
 
 async fn auth_google(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Json(req): Json<GoogleAuthRequest>,
 ) -> Result<Json<LoginResponse>, (StatusCode, Json<serde_json::Value>)> {
+    check_rate_limit(&state, &headers, "google_auth", 15)?;
     let expected_aud = std::env::var("GOOGLE_CLIENT_ID")
         .ok()
         .map(|s| s.trim().to_string())
@@ -613,31 +697,40 @@ async fn auth_google(
                 Json(serde_json::json!({ "error": "Google Sign-In is not configured on this server." })),
             )
         })?;
-    let id_token = req.id_token.trim();
-    if id_token.len() < 40 || !id_token.bytes().all(|b| b.is_ascii_graphic()) {
+    let id_token = req.id_token.trim().to_string();
+    if id_token.len() < 40 || id_token.len() > 4096 || !id_token.bytes().all(|b| b.is_ascii_graphic()) {
         return Err((
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({ "error": "Invalid Google ID token." })),
         ));
     }
-    let output = std::process::Command::new("curl")
-        .args([
-            "--fail",
-            "--silent",
-            "--max-time",
-            "10",
-            "--get",
-            "--data-urlencode",
-            &format!("id_token={id_token}"),
-            "https://oauth2.googleapis.com/tokeninfo",
-        ])
-        .output()
-        .map_err(|_| {
-            (
-                StatusCode::BAD_GATEWAY,
-                Json(serde_json::json!({ "error": "Could not verify Google token." })),
-            )
-        })?;
+    let output = tokio::task::spawn_blocking(move || {
+        std::process::Command::new("curl")
+            .args([
+                "--fail",
+                "--silent",
+                "--max-time",
+                "10",
+                "--get",
+                "--data-urlencode",
+                &format!("id_token={id_token}"),
+                "https://oauth2.googleapis.com/tokeninfo",
+            ])
+            .output()
+    })
+    .await
+    .map_err(|_| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": "Google verification task failed." })),
+        )
+    })?
+    .map_err(|_| {
+        (
+            StatusCode::BAD_GATEWAY,
+            Json(serde_json::json!({ "error": "Could not verify Google token." })),
+        )
+    })?;
     if !output.status.success() {
         return Err((
             StatusCode::UNAUTHORIZED,
@@ -899,6 +992,7 @@ async fn admin_reset_user_link(
             if let Ok(mut sessions) = state.sessions.lock() {
                 sessions.retain(|_, session| session.username != username);
             }
+            let _ = db::delete_user_sessions(&conn, &username);
             Ok(Json(serde_json::json!({
                 "ok": true,
                 "username": username,
@@ -1111,7 +1205,13 @@ async fn stats(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<db::ReportSummary>, (StatusCode, Json<serde_json::Value>)> {
-    require_user(&state, &headers)?;
+    let user = require_user(&state, &headers)?;
+    if !is_staff_role(&user.role) {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "error": "Staff access required." })),
+        ));
+    }
     let conn = state.db.lock().map_err(|_| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -1522,7 +1622,7 @@ async fn site_availability(
         && path != "/api/site-settings"
         && path != "/api/health"
         && req.method() != Method::OPTIONS
-        && require_user(&state, req.headers()).is_err()
+        && !require_user(&state, req.headers()).is_ok_and(|u| is_staff_role(&u.role))
     {
         let settings = state
             .db
@@ -1593,6 +1693,14 @@ async fn security_headers(
         header::REFERRER_POLICY,
         HeaderValue::from_static("strict-origin-when-cross-origin"),
     );
+    h.insert(
+        header::STRICT_TRANSPORT_SECURITY,
+        HeaderValue::from_static("max-age=31536000; includeSubDomains"),
+    );
+    h.insert(
+        header::HeaderName::from_static("permissions-policy"),
+        HeaderValue::from_static("camera=(), geolocation=(), microphone=()"),
+    );
     res
 }
 
@@ -1644,7 +1752,7 @@ async fn main() {
         .route("/api/site-settings", get(get_site_settings))
         .route("/api/auth/setup-info", get(setup_info))
         .route("/api/auth/setup", post(setup_complete))
-        .route("/api/auth/login", post(admin_login))
+        .route("/api/auth/login", post(member_login))
         .route("/api/auth/register", post(auth_register))
         .route("/api/auth/logout", post(admin_logout))
         .route("/api/auth/me", get(auth_me))

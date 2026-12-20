@@ -83,23 +83,101 @@ pub fn random_hex(bytes_len: usize) -> String {
     buf.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+const HASH_ROUNDS: u32 = 100_000;
+
+fn stretch_sha256(salt: &str, password: &str, rounds: u32) -> String {
+    let mut buf = format!("{salt}:{password}").into_bytes();
+    let mut out = Sha256::digest(&buf);
+    for _ in 1..rounds {
+        let mut h = Sha256::new();
+        h.update(out);
+        h.update(salt.as_bytes());
+        out = h.finalize();
+    }
+    buf.clear();
+    out.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 pub fn hash_password(password: &str) -> String {
     let salt = random_hex(16);
-    let digest = Sha256::digest(format!("{salt}:{password}").as_bytes());
-    let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
-    format!("sha256${salt}${hex}")
+    let hex = stretch_sha256(&salt, password, HASH_ROUNDS);
+    format!("sha256iter${HASH_ROUNDS}${salt}${hex}")
 }
 
 pub fn verify_password(password: &str, stored: &str) -> bool {
-    let mut parts = stored.split('$');
-    match (parts.next(), parts.next(), parts.next(), parts.next()) {
-        (Some("sha256"), Some(salt), Some(expected_hex), None) => {
+    let parts: Vec<&str> = stored.split('$').collect();
+    match parts.as_slice() {
+        ["sha256iter", rounds_s, salt, expected_hex] => {
+            let Ok(rounds) = rounds_s.parse::<u32>() else {
+                return false;
+            };
+            if rounds == 0 || rounds > 500_000 {
+                return false;
+            }
+            let actual_hex = stretch_sha256(salt, password, rounds);
+            constant_time_eq(actual_hex.as_bytes(), expected_hex.as_bytes())
+        }
+        // Legacy single-round SHA-256 fallback (upgraded transparently on login)
+        ["sha256", salt, expected_hex] => {
             let digest = Sha256::digest(format!("{salt}:{password}").as_bytes());
             let actual_hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
-            actual_hex == expected_hex
+            constant_time_eq(actual_hex.as_bytes(), expected_hex.as_bytes())
         }
         _ => false,
     }
+}
+
+pub fn save_session(
+    conn: &Connection,
+    token: &str,
+    username: &str,
+    display_name: &str,
+    role: &str,
+    expires_at: i64,
+    now_unix: i64,
+) -> Result<()> {
+    conn.execute("DELETE FROM sessions WHERE expires_at <= ?1", params![now_unix])?;
+    conn.execute(
+        "INSERT OR REPLACE INTO sessions (token, username, display_name, role, expires_at, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![token, username, display_name, role, expires_at, now_unix],
+    )?;
+    Ok(())
+}
+
+pub fn load_session(
+    conn: &Connection,
+    token: &str,
+    now_unix: i64,
+) -> Result<Option<(String, String, String, i64)>> {
+    conn.query_row(
+        "SELECT username, display_name, role, expires_at FROM sessions
+         WHERE token = ?1 AND expires_at > ?2",
+        params![token, now_unix],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+    )
+    .optional()
+}
+
+pub fn delete_session(conn: &Connection, token: &str) -> Result<()> {
+    conn.execute("DELETE FROM sessions WHERE token = ?1", params![token])?;
+    Ok(())
+}
+
+pub fn delete_user_sessions(conn: &Connection, username: &str) -> Result<()> {
+    conn.execute("DELETE FROM sessions WHERE username = ?1", params![username])?;
+    Ok(())
 }
 
 pub fn init_db(db_path: &str, now_unix: i64) -> Result<(Connection, Option<String>)> {
@@ -117,6 +195,15 @@ pub fn init_db(db_path: &str, now_unix: i64) -> Result<(Connection, Option<Strin
             password_hash TEXT,
             setup_token TEXT UNIQUE,
             setup_used INTEGER NOT NULL DEFAULT 0,
+            created_at INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS sessions (
+            token TEXT PRIMARY KEY,
+            username TEXT NOT NULL,
+            display_name TEXT NOT NULL,
+            role TEXT NOT NULL,
+            expires_at INTEGER NOT NULL,
             created_at INTEGER NOT NULL
         );
 
