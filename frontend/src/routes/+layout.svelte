@@ -119,7 +119,6 @@
 		{ href: `${base}/`, label: 'Home' },
 		...(!currentUser && authChecked ? [{ href: `${base}/login/`, label: 'Sign In or Create Account' }] : []),
 		{ href: `${base}/tools/`, label: 'Tools' },
-		{ href: `${base}/studio/`, label: 'Live Studio' },
 		{ href: `${base}/tools/lyrics/`, label: 'Lyrics Finder' },
 		...(currentUser ? [{ href: `${base}/profile/`, label: 'My Profile & Password' }] : []),
 		{ href: `${base}/downloads/`, label: 'Download Center' },

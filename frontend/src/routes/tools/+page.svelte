@@ -20,7 +20,6 @@
 		},
 		{
 			id: 'tuner',
-			badge: 'New • Mic',
 			title: 'Chromatic Pitch Tuner',
 			desc: 'Real-time microphone tuner showing Western notes, Indian Sargam swaras, frequency (Hz), and cents accuracy with A4 calibration.',
 			href: `${base}/tools/tuner/`,
@@ -28,7 +27,6 @@
 		},
 		{
 			id: 'beats',
-			badge: 'New • Studio',
 			title: 'Beat & Drum Pattern Maker',
 			desc: '16-step percussion sequencer with Kick, Snare, Clap, Hi-Hats, Tom, preset grooves, and one-click copy into Live Studio.',
 			href: `${base}/tools/beats/`,
@@ -36,30 +34,10 @@
 		},
 		{
 			id: 'midi-extractor',
-			badge: 'New • Utility',
 			title: 'MIDI-to-Notes Extractor',
 			desc: 'Drop any .mid file to extract clean Western and Indian Sargam notation locally — copy, download .txt, or open straight in Studio.',
 			href: `${base}/tools/midi-extractor/`,
 			cta: 'Open MIDI Extractor'
-		}
-	];
-
-	const upcomingTools = [
-		{
-			title: 'Sargam ↔ Western Converter',
-			desc: 'Convert full melodies between Sa Re Ga Ma and Western pitch notation for any chosen tonic Sa.'
-		},
-		{
-			title: 'Chord & Scale Explorer',
-			desc: 'Look up major, minor, 7th chords, and Indian raag scales with instant piano preview.'
-		},
-		{
-			title: 'Tanpura / Shruti Drone',
-			desc: 'Continuous acoustic Sa-Pa / Sa-Ma drone for vocal and Indian classical practice.'
-		},
-		{
-			title: 'Audio Format & Trim Tool',
-			desc: 'Trim, normalize, and convert your exported WAV clips right inside the browser.'
 		}
 	];
 </script>
@@ -83,25 +61,14 @@
 		<div class="tool-grid">
 			{#each liveTools as tool (tool.id)}
 				<article class="tool-card live">
-					<span class="badge">{tool.badge}</span>
+					{#if tool.badge}
+						<span class="badge">{tool.badge}</span>
+					{/if}
 					<h3>{tool.title}</h3>
 					<p>{tool.desc}</p>
 					<div class="card-foot">
 						<a class="btn btn-primary" href={tool.href}>{tool.cta} →</a>
 					</div>
-				</article>
-			{/each}
-		</div>
-	</section>
-
-	<section aria-labelledby="roadmap-heading">
-		<h2 id="roadmap-heading" class="section-title">Coming Next to Tools</h2>
-		<div class="tool-grid compact">
-			{#each upcomingTools as tool (tool.title)}
-				<article class="tool-card upcoming">
-					<span class="badge muted-badge">Planned</span>
-					<h3>{tool.title}</h3>
-					<p>{tool.desc}</p>
 				</article>
 			{/each}
 		</div>
@@ -148,9 +115,6 @@
 		grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
 		gap: 1.25rem;
 	}
-	.tool-grid.compact {
-		grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
-	}
 	.tool-card {
 		background: var(--bg-panel);
 		border: 1px solid var(--border);
@@ -163,9 +127,6 @@
 	.tool-card.live {
 		border-top: 3px solid var(--accent);
 	}
-	.tool-card.upcoming {
-		opacity: 0.85;
-	}
 	.badge {
 		align-self: flex-start;
 		font-size: 0.72rem;
@@ -177,9 +138,6 @@
 		background: var(--bg-input);
 		border: 1px solid var(--border);
 		color: var(--accent);
-	}
-	.muted-badge {
-		color: var(--text-muted);
 	}
 	.tool-card h3 {
 		margin: 0;
