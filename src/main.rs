@@ -207,9 +207,37 @@ fn slugify(input: &str) -> String {
     out.trim_matches('-').to_string()
 }
 
+const SESSION_COOKIE_NAME: &str = "swara_session";
+
+fn session_cookie(token: &str, max_age: i64) -> HeaderValue {
+    let val = format!(
+        "{SESSION_COOKIE_NAME}={token}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age={max_age}"
+    );
+    HeaderValue::from_str(&val).expect("Valid Set-Cookie header")
+}
+
+fn clear_session_cookie() -> HeaderValue {
+    HeaderValue::from_static("swara_session=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0")
+}
+
 fn extract_bearer(headers: &HeaderMap) -> Option<String> {
-    let raw = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
-    raw.strip_prefix("Bearer ").map(|t| t.trim().to_string())
+    if let Some(raw) = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()) {
+        if let Some(tok) = raw.strip_prefix("Bearer ").map(|t| t.trim().to_string()) {
+            if !tok.is_empty() {
+                return Some(tok);
+            }
+        }
+    }
+    let cookie_header = headers.get(header::COOKIE)?.to_str().ok()?;
+    for part in cookie_header.split(';') {
+        if let Some(val) = part.trim().strip_prefix(&format!("{SESSION_COOKIE_NAME}=")) {
+            let trimmed = val.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    None
 }
 
 fn require_user(
@@ -527,28 +555,35 @@ async fn admin_login(
     State(state): State<AppState>,
     headers: HeaderMap,
     Json(req): Json<LoginRequest>,
-) -> Result<Json<LoginResponse>, (StatusCode, Json<serde_json::Value>)> {
-    perform_login(&state, &headers, &req, true).await
+) -> Result<(HeaderMap, Json<LoginResponse>), (StatusCode, Json<serde_json::Value>)> {
+    let Json(resp) = perform_login(&state, &headers, &req, true).await?;
+    let mut out = HeaderMap::new();
+    out.insert(header::SET_COOKIE, session_cookie(&resp.token, 12 * 3600));
+    Ok((out, Json(resp)))
 }
 
 async fn member_login(
     State(state): State<AppState>,
     headers: HeaderMap,
     Json(req): Json<LoginRequest>,
-) -> Result<Json<LoginResponse>, (StatusCode, Json<serde_json::Value>)> {
-    perform_login(&state, &headers, &req, false).await
+) -> Result<(HeaderMap, Json<LoginResponse>), (StatusCode, Json<serde_json::Value>)> {
+    let Json(resp) = perform_login(&state, &headers, &req, false).await?;
+    let mut out = HeaderMap::new();
+    out.insert(header::SET_COOKIE, session_cookie(&resp.token, 7 * 24 * 3600));
+    Ok((out, Json(resp)))
 }
 
 async fn admin_logout(
     State(state): State<AppState>,
     headers: HeaderMap,
-) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+) -> Result<(HeaderMap, Json<serde_json::Value>), (StatusCode, Json<serde_json::Value>)> {
     if let Some(tok) = extract_bearer(&headers) {
         let conn = state.db.lock().map_err(|_| internal_error("Database lock failed."))?;
         db::delete_session(&conn, &tok).map_err(|_| internal_error("Could not revoke session."))?;
     }
-    Ok(Json(serde_json::json!({ "ok": true })))
-
+    let mut out = HeaderMap::new();
+    out.insert(header::SET_COOKIE, clear_session_cookie());
+    Ok((out, Json(serde_json::json!({ "ok": true }))))
 }
 
 #[derive(Deserialize)]
@@ -581,7 +616,7 @@ async fn auth_register(
     State(state): State<AppState>,
     headers: HeaderMap,
     Json(req): Json<RegisterRequest>,
-) -> Result<(StatusCode, Json<LoginResponse>), (StatusCode, Json<serde_json::Value>)> {
+) -> Result<(StatusCode, HeaderMap, Json<LoginResponse>), (StatusCode, Json<serde_json::Value>)> {
     check_rate_limit(&state, &headers, "register", 10)?;
     let uname = req.username.trim().to_ascii_lowercase();
     let display = req.display_name.trim().to_string();
@@ -606,8 +641,11 @@ async fn auth_register(
         })?;
         create_session_token(&conn, &uname, &display, "member", 7 * 24 * 3600)?
     };
+    let mut out = HeaderMap::new();
+    out.insert(header::SET_COOKIE, session_cookie(&token, 7 * 24 * 3600));
     Ok((
         StatusCode::CREATED,
+        out,
         Json(LoginResponse {
             ok: true,
             token,
@@ -762,7 +800,7 @@ async fn auth_google(
     State(state): State<AppState>,
     headers: HeaderMap,
     Json(req): Json<GoogleAuthRequest>,
-) -> Result<Json<LoginResponse>, (StatusCode, Json<serde_json::Value>)> {
+) -> Result<(HeaderMap, Json<LoginResponse>), (StatusCode, Json<serde_json::Value>)> {
     check_rate_limit(&state, &headers, "google_auth", 15)?;
     let expected_aud = std::env::var("GOOGLE_CLIENT_ID")
         .ok()
@@ -853,13 +891,18 @@ async fn auth_google(
         let token = create_session_token(&conn, &username, &display_name, &role, 7 * 24 * 3600)?;
         (username, display_name, role, token)
     };
-    Ok(Json(LoginResponse {
-        ok: true,
-        token,
-        username,
-        display_name,
-        role,
-    }))
+    let mut out = HeaderMap::new();
+    out.insert(header::SET_COOKIE, session_cookie(&token, 7 * 24 * 3600));
+    Ok((
+        out,
+        Json(LoginResponse {
+            ok: true,
+            token,
+            username,
+            display_name,
+            role,
+        }),
+    ))
 }
 
 async fn admin_upsert_article(

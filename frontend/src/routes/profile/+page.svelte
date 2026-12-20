@@ -26,12 +26,10 @@
 	let projectsError = $state('');
 
 	async function loadProjects() {
-		const token = getStoredToken();
-		if (!token) return;
 		projectsError = '';
 		try {
 			const res = await fetch(`${base}/api/projects`, {
-				headers: { Authorization: `Bearer ${token}` },
+				credentials: 'same-origin',
 				cache: 'no-store'
 			});
 			if (!res.ok) {
@@ -47,13 +45,11 @@
 	async function deleteProject(id: string) {
 		const target = projects.find((p) => p.id === id);
 		if (!confirm(`Delete "${target?.title ?? 'this project'}" permanently?`)) return;
-		const token = getStoredToken();
-		if (!token) return;
 		errorText = '';
 		try {
 			const res = await fetch(`${base}/api/projects/${encodeURIComponent(id)}`, {
 				method: 'DELETE',
-				headers: { Authorization: `Bearer ${token}` }
+				credentials: 'same-origin'
 			});
 			if (!res.ok) {
 				const d = await res.json().catch(() => ({}));
@@ -89,24 +85,20 @@
 
 	async function saveProfile(e: SubmitEvent) {
 		e.preventDefault();
-		const token = getStoredToken();
 		if (busy) return;
-		if (!token) { await goto(`${base}/login/`); return; }
 		busy = true;
 		statusText = '';
 		errorText = '';
 		try {
 			const res = await fetch(`${base}/api/auth/profile`, {
 				method: 'POST',
-				headers: {
-					'Content-Type': 'application/json',
-					Authorization: `Bearer ${token}`
-				},
+				credentials: 'same-origin',
+				headers: { 'Content-Type': 'application/json' },
 				body: JSON.stringify({ display_name: displayName.trim() })
 			});
 			const d = await res.json();
 			if (!res.ok) {
-				if (res.status === 401 && getStoredToken() === token && !await fetchCurrentUser()) { clearStoredToken(); await goto(`${base}/login/`); return; }
+				if (res.status === 401 && !await fetchCurrentUser()) { clearStoredToken(); await goto(`${base}/login/`); return; }
 				errorText = d.error ?? 'Could not update profile.';
 				return;
 			}
@@ -122,9 +114,7 @@
 
 	async function savePassword(e: SubmitEvent) {
 		e.preventDefault();
-		const token = getStoredToken();
 		if (busy) return;
-		if (!token) { await goto(`${base}/login/`); return; }
 		if (newPassword !== confirmPassword) {
 			errorText = 'New password and confirmation do not match.';
 			return;
@@ -135,10 +125,8 @@
 		try {
 			const res = await fetch(`${base}/api/auth/password`, {
 				method: 'POST',
-				headers: {
-					'Content-Type': 'application/json',
-					Authorization: `Bearer ${token}`
-				},
+				credentials: 'same-origin',
+				headers: { 'Content-Type': 'application/json' },
 				body: JSON.stringify({
 					current_password: currentPassword,
 					new_password: newPassword
@@ -146,7 +134,7 @@
 			});
 			const d = await res.json();
 			if (!res.ok) {
-				if (res.status === 401 && getStoredToken() === token && !await fetchCurrentUser()) { clearStoredToken(); await goto(`${base}/login/`); return; }
+				if (res.status === 401 && !await fetchCurrentUser()) { clearStoredToken(); await goto(`${base}/login/`); return; }
 				errorText = d.error ?? 'Could not update password.';
 				return;
 			}

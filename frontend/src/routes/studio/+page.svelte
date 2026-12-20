@@ -543,20 +543,13 @@
 			announce('Add some notes before saving to your cloud account.');
 			return;
 		}
-		const token = typeof localStorage !== 'undefined' ? localStorage.getItem('swara-auth-token') : null;
-		if (!token) {
-			announce('Please sign in to save compositions to your cloud account.');
-			return;
-		}
 		const title = prompt('Name this cloud project:', 'My Swara Melody')?.trim();
 		if (!title) return;
 		try {
 			const res = await fetch(`${base}/api/projects`, {
 				method: 'POST',
-				headers: {
-					'Content-Type': 'application/json',
-					Authorization: `Bearer ${token}`
-				},
+				credentials: 'same-origin',
+				headers: { 'Content-Type': 'application/json' },
 				body: JSON.stringify({
 					title,
 					notes: notes.trim(),

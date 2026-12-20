@@ -20,15 +20,24 @@ export function getStoredToken(): string | null {
 	}
 }
 
-export function setStoredToken(token: string) {
+export function setStoredToken(_token: string) {
 	if (typeof localStorage === 'undefined') return;
-	localStorage.setItem(AUTH_TOKEN_KEY, token);
+	// Session is now stored in an HttpOnly; Secure; SameSite=Lax cookie set by the server.
+	try {
+		localStorage.removeItem(AUTH_TOKEN_KEY);
+	} catch {
+		// ignore
+	}
 	window.dispatchEvent(new Event('swara-auth-changed'));
 }
 
 export function clearStoredToken() {
 	if (typeof localStorage === 'undefined') return;
-	localStorage.removeItem(AUTH_TOKEN_KEY);
+	try {
+		localStorage.removeItem(AUTH_TOKEN_KEY);
+	} catch {
+		// ignore
+	}
 	window.dispatchEvent(new Event('swara-auth-changed'));
 }
 
@@ -38,23 +47,25 @@ export interface AuthStatus {
 }
 
 export async function fetchAuthStatus(): Promise<AuthStatus> {
-	const token = getStoredToken();
-	if (!token) return { user: null, transientError: false };
+	const legacyToken = getStoredToken();
+	const headers: Record<string, string> = {};
+	if (legacyToken) headers.Authorization = `Bearer ${legacyToken}`;
 	try {
 		const res = await fetch(`${base}/api/auth/me`, {
-			headers: { Authorization: `Bearer ${token}` },
+			headers,
+			credentials: 'same-origin',
 			cache: 'no-store',
 			signal: AbortSignal.timeout(8000)
 		});
 		if (!res.ok) {
-			if (res.status === 401 && getStoredToken() === token) {
-				clearStoredToken();
+			if (res.status === 401) {
+				if (legacyToken) clearStoredToken();
 				return { user: null, transientError: false };
 			}
 			return { user: null, transientError: true };
 		}
 		const user = (await res.json()) as AuthUser;
-		return { user: getStoredToken() === token ? user : null, transientError: false };
+		return { user, transientError: false };
 	} catch {
 		return { user: null, transientError: true };
 	}
@@ -65,16 +76,17 @@ export async function fetchCurrentUser(): Promise<AuthUser | null> {
 }
 
 export async function logoutCurrentUser(): Promise<void> {
-	const token = getStoredToken();
-	if (token) {
-		try {
-			await fetch(`${base}/api/auth/logout`, {
-				method: 'POST',
-				headers: { Authorization: `Bearer ${token}` }
-			});
-		} catch {
-			// ignore network errors on logout
-		}
+	const legacyToken = getStoredToken();
+	const headers: Record<string, string> = {};
+	if (legacyToken) headers.Authorization = `Bearer ${legacyToken}`;
+	try {
+		await fetch(`${base}/api/auth/logout`, {
+			method: 'POST',
+			headers,
+			credentials: 'same-origin'
+		});
+	} catch {
+		// ignore network errors on logout
 	}
-	if (getStoredToken() === token) clearStoredToken();
+	clearStoredToken();
 }
