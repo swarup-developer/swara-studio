@@ -262,18 +262,45 @@
 	}
 	async function deleteArticle(s: string) {
 		if (!confirm(`Delete article "${s}"?`)) return;
-		await fetch(`${base}/api/admin/help/${encodeURIComponent(s)}`, { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } });
-		await loadAll();
+		try {
+			const res = await fetch(`${base}/api/admin/help/${encodeURIComponent(s)}`, { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } });
+			if (!res.ok) {
+				const d = await res.json().catch(() => ({}));
+				alert(d.error ?? `Failed to delete article "${s}" (HTTP ${res.status}).`);
+				return;
+			}
+			await loadAll();
+		} catch {
+			alert('Network error while deleting article.');
+		}
 	}
 
 	// Inbox status updates
 	async function setReportState(id: string, next: string) {
-		await fetch(`${base}/api/admin/reports/${encodeURIComponent(id)}/status`, { method: 'POST', headers: authHeaders(), body: JSON.stringify({ status: next }) });
-		await loadAll();
+		try {
+			const res = await fetch(`${base}/api/admin/reports/${encodeURIComponent(id)}/status`, { method: 'POST', headers: authHeaders(), body: JSON.stringify({ status: next }) });
+			if (!res.ok) {
+				const d = await res.json().catch(() => ({}));
+				alert(d.error ?? `Failed to update report status (HTTP ${res.status}).`);
+				return;
+			}
+			await loadAll();
+		} catch {
+			alert('Network error while updating report status.');
+		}
 	}
 	async function setContactState(id: string, next: string) {
-		await fetch(`${base}/api/admin/contacts/${encodeURIComponent(id)}/status`, { method: 'POST', headers: authHeaders(), body: JSON.stringify({ status: next }) });
-		await loadAll();
+		try {
+			const res = await fetch(`${base}/api/admin/contacts/${encodeURIComponent(id)}/status`, { method: 'POST', headers: authHeaders(), body: JSON.stringify({ status: next }) });
+			if (!res.ok) {
+				const d = await res.json().catch(() => ({}));
+				alert(d.error ?? `Failed to update contact status (HTTP ${res.status}).`);
+				return;
+			}
+			await loadAll();
+		} catch {
+			alert('Network error while updating contact status.');
+		}
 	}
 
 	// Users

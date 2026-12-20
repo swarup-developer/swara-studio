@@ -348,7 +348,7 @@
 
 			const offsetSec = Math.max(0, (ev.startBeat - currentBeat) * secPerBeat);
 			const eventTime = now + offsetSec;
-			const dur = Math.max(0.15, ev.durationBeats * secPerBeat);
+			const dur = Math.max(0.04, ev.durationBeats * secPerBeat);
 			const idx = nextEventIdx;
 
 			ev.midi.forEach((m, i) => {
@@ -665,12 +665,13 @@
 		const onKeydown = (e: KeyboardEvent) => {
 			const tag = (document.activeElement as HTMLElement | null)?.tagName;
 			const inEditor = tag === 'TEXTAREA' || tag === 'INPUT' || tag === 'SELECT';
+			if (shortcutsDialog?.open || shareDialog?.open) return;
 			if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
 				e.preventDefault();
 				void togglePlayPause();
 				return;
 			}
-			if (e.key === 'Escape' && !shortcutsDialog?.open && !shareDialog?.open) {
+			if (e.key === 'Escape') {
 				stopPlayback();
 				return;
 			}
@@ -679,13 +680,13 @@
 				void togglePlayPause();
 				return;
 			}
-			if (e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+			if (e.altKey && tag !== 'SELECT' && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
 				e.preventDefault();
 				transpose = Math.max(-12, Math.min(12, transpose + (e.key === 'ArrowUp' ? 1 : -1)));
 				announce(`Transpose ${transpose} semitones`);
 				return;
 			}
-			if (e.altKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+			if (e.altKey && e.shiftKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
 				e.preventDefault();
 				bpm = Math.max(40, Math.min(240, bpm + (e.key === 'ArrowRight' ? 5 : -5)));
 				announce(`Tempo ${bpm} BPM`);
