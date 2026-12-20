@@ -1,5 +1,7 @@
 <script lang="ts">
+	import { onMount } from 'svelte';
 	import { base } from '$app/paths';
+	import { fetchCurrentUser } from '$lib/auth';
 	import AdminCrm from '$lib/components/AdminCrm.svelte';
 
 	interface HelpArticle {
@@ -65,6 +67,14 @@
 	let signedInUser = $state('');
 	let signedInDisplay = $state('');
 	let signedInRole = $state('');
+	let blockedMemberEmail = $state('');
+
+	onMount(async () => {
+		const siteUser = await fetchCurrentUser();
+		if (siteUser && siteUser.role === 'member') {
+			blockedMemberEmail = siteUser.username;
+		}
+	});
 	let loginUser = $state('titanium');
 	let loginPass = $state('');
 	let loginError = $state('');
@@ -350,7 +360,21 @@
 		</div>
 	</div>
 
-	{#if !token}
+	{#if blockedMemberEmail && !token}
+		<section class="card denied-card" role="alert">
+			<h2>403 — Access Denied</h2>
+			<p>
+				Your account (<code>{blockedMemberEmail}</code>) is a regular <strong>member</strong> account and does not have permission to access the Swara Studio Admin Console.
+			</p>
+			<p class="muted">
+				Only authorized owner/staff accounts can sign in here. This attempt is blocked by server-side role enforcement.
+			</p>
+			<div class="btn-row">
+				<a class="btn btn-primary link-btn" href={`${base}/`}>Return to Home</a>
+				<button type="button" class="btn btn-ghost" onclick={() => (blockedMemberEmail = '')}>Sign in as Owner/Staff</button>
+			</div>
+		</section>
+	{:else if !token}
 		<section class="card login-card">
 			<h2>Sign In</h2>
 			<form class="form" onsubmit={login}>

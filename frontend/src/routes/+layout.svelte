@@ -95,7 +95,9 @@
 		{ href: `${base}/contact/`, label: 'Contact Us' },
 		{ href: `${base}/privacy/`, label: 'Privacy Policy' },
 		{ href: `${base}/terms/`, label: 'Terms & DMCA' },
-		{ href: `${base}/admin/`, label: 'Admin Console' }
+		...(currentUser && (currentUser.role === 'owner' || currentUser.role === 'writer' || currentUser.role === 'reader')
+			? [{ href: `${base}/admin/`, label: 'Admin Console' }]
+			: [])
 	]);
 
 	function isActive(href: string): boolean {
@@ -367,7 +369,9 @@
 			<ul>
 				<li><a href={`${base}/blog/`}>Blog &amp; Announcements</a></li>
 				<li><a href={`${base}/contact/`}>Contact Us</a></li>
-				<li><a href={`${base}/admin/`}>Admin Console</a></li>
+				{#if currentUser && (currentUser.role === 'owner' || currentUser.role === 'writer' || currentUser.role === 'reader')}
+					<li><a href={`${base}/admin/`}>Admin Console</a></li>
+				{/if}
 			</ul>
 		</nav>
 
