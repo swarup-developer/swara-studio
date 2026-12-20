@@ -34,6 +34,9 @@
 		deferredInstall = null;
 	}
 
+	// The server enforces maintenance mode before serving public HTML.
+	// Render the landing page immediately even while the settings request is pending.
+	const isHomePage = $derived(page.route.id === '/');
 	const isAdminPage = $derived(page.url.pathname.startsWith(`${base}/admin`));
 	const isLoginPage = $derived(page.url.pathname.startsWith(`${base}/login`));
 	const isProtectedAppPage = $derived(
@@ -318,7 +321,7 @@
 {/if}
 
 <div id="main-content" class="page-wrap">
-	{#if !siteChecked && !isRecoveryPage}
+	{#if !siteChecked && !isRecoveryPage && !isHomePage}
 		<main class="availability"><h1>Swara Studio</h1><p role="status">Checking availability...</p></main>
 	{:else if blocked}
 		<main class="availability"><h1>{siteMode === 'maintenance' ? 'Scheduled maintenance' : 'Swara Studio is offline'}</h1><p role="status">{maintenanceMessage || 'Please check back shortly.'}</p><p>Availability updates automatically.</p><button class="btn" onclick={refreshSiteStatus}>Check again</button> <a href={`${base}/admin/`}>Admin sign in</a></main>
