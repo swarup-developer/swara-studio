@@ -32,9 +32,14 @@ export function clearStoredToken() {
 	window.dispatchEvent(new Event('swara-auth-changed'));
 }
 
-export async function fetchCurrentUser(): Promise<AuthUser | null> {
+export interface AuthStatus {
+	user: AuthUser | null;
+	transientError: boolean;
+}
+
+export async function fetchAuthStatus(): Promise<AuthStatus> {
 	const token = getStoredToken();
-	if (!token) return null;
+	if (!token) return { user: null, transientError: false };
 	try {
 		const res = await fetch(`${base}/api/auth/me`, {
 			headers: { Authorization: `Bearer ${token}` },
@@ -42,14 +47,21 @@ export async function fetchCurrentUser(): Promise<AuthUser | null> {
 			signal: AbortSignal.timeout(8000)
 		});
 		if (!res.ok) {
-			if (res.status === 401 && getStoredToken() === token) clearStoredToken();
-			return null;
+			if (res.status === 401 && getStoredToken() === token) {
+				clearStoredToken();
+				return { user: null, transientError: false };
+			}
+			return { user: null, transientError: true };
 		}
 		const user = (await res.json()) as AuthUser;
-		return getStoredToken() === token ? user : null;
+		return { user: getStoredToken() === token ? user : null, transientError: false };
 	} catch {
-		return null;
+		return { user: null, transientError: true };
 	}
+}
+
+export async function fetchCurrentUser(): Promise<AuthUser | null> {
+	return (await fetchAuthStatus()).user;
 }
 
 export async function logoutCurrentUser(): Promise<void> {

@@ -553,10 +553,16 @@ pub fn upsert_google_user(
 
 pub fn reset_user_setup_token(conn: &Connection, username: &str) -> Result<Option<String>> {
     let token = random_hex(20);
+    let expires_at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+        + 86_400; // 24-hour expiry
     let tx = conn.unchecked_transaction()?;
+    let _ = tx.execute("ALTER TABLE users ADD COLUMN setup_expires_at INTEGER", []);
     let updated = tx.execute(
-        "UPDATE users SET setup_token = ?1, setup_used = 0, password_hash = NULL, google_sub = NULL WHERE username = ?2",
-        params![token, username],
+        "UPDATE users SET setup_token = ?1, setup_used = 0, setup_expires_at = ?2, password_hash = NULL, google_sub = NULL WHERE username = ?3",
+        params![token, expires_at, username],
     )?;
     if updated > 0 {
         delete_user_sessions(&tx, username)?;
@@ -568,10 +574,16 @@ pub fn reset_user_setup_token(conn: &Connection, username: &str) -> Result<Optio
 }
 
 pub fn find_setup_user(conn: &Connection, token: &str) -> Result<Option<(String, String, String)>> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let _ = conn.execute("ALTER TABLE users ADD COLUMN setup_expires_at INTEGER", []);
     conn.query_row(
         "SELECT username, display_name, role FROM users
-         WHERE setup_token = ?1 AND setup_used = 0",
-        params![token],
+         WHERE setup_token = ?1 AND setup_used = 0
+           AND (setup_expires_at IS NULL OR setup_expires_at > ?2)",
+        params![token, now],
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )
     .optional()
@@ -587,7 +599,7 @@ pub fn consume_setup_token(
     if let Some((username, _, _)) = found {
         let hash = hash_password(new_password);
         let changed = tx.execute(
-            "UPDATE users SET password_hash = ?1, setup_token = NULL, setup_used = 1
+            "UPDATE users SET password_hash = ?1, setup_token = NULL, setup_used = 1, setup_expires_at = NULL
              WHERE username = ?2 AND setup_token = ?3 AND setup_used = 0",
             params![hash, username, token],
         )?;

@@ -53,7 +53,16 @@ export function loadGoogleIdentity(timeoutMs = 12_000): Promise<GoogleIdentity> 
 
 export function waitForGoogleButton(slot: HTMLElement, signal: AbortSignal, timeoutMs = 10_000): Promise<void> {
 	return new Promise((resolve, reject) => {
-		const rendered = () => Boolean(slot.querySelector('iframe, button, [role="button"]'));
+		const rendered = () => {
+			const iframe = slot.querySelector<HTMLIFrameElement>('iframe');
+			if (iframe && iframe.src.includes('accounts.google.com/gsi')) return true;
+			const btn = slot.querySelector<HTMLElement>('button, [role="button"]');
+			if (btn) {
+				const rect = btn.getBoundingClientRect();
+				return rect.width > 0 && rect.height > 0;
+			}
+			return false;
+		};
 		const cleanup = () => {
 			observer.disconnect();
 			window.clearTimeout(timer);

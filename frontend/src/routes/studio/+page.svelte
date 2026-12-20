@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { base } from '$app/paths';
 	import {
 		StudioAudioEngine,
 		INSTRUMENT_CATALOG,
@@ -537,6 +538,44 @@
 		}
 	}
 
+	async function saveToCloud() {
+		if (!notes.trim()) {
+			announce('Add some notes before saving to your cloud account.');
+			return;
+		}
+		const token = typeof localStorage !== 'undefined' ? localStorage.getItem('swara-auth-token') : null;
+		if (!token) {
+			announce('Please sign in to save compositions to your cloud account.');
+			return;
+		}
+		const title = prompt('Name this cloud project:', 'My Swara Melody')?.trim();
+		if (!title) return;
+		try {
+			const res = await fetch(`${base}/api/projects`, {
+				method: 'POST',
+				headers: {
+					'Content-Type': 'application/json',
+					Authorization: `Bearer ${token}`
+				},
+				body: JSON.stringify({
+					title,
+					notes: notes.trim(),
+					instrument: instrumentId,
+					bpm,
+					sargam_root: sargamRootMidi
+				})
+			});
+			const data = await res.json().catch(() => ({}));
+			if (!res.ok) {
+				announce(data.error ?? 'Could not save project to cloud.');
+				return;
+			}
+			announce(`Saved "${title}" to your cloud account. View it anytime on your Profile page.`);
+		} catch {
+			announce('Network error while saving to cloud.');
+		}
+	}
+
 	function loadLocal() {
 		try {
 			const raw = localStorage.getItem('swara-saved-score');
@@ -982,6 +1021,7 @@
 					<button type="button" class="btn btn-secondary" onclick={() => void exportWav()}>Export WAV (.wav)</button>
 					<button type="button" class="btn btn-secondary" onclick={exportTxt}>Export Notes (.txt)</button>
 					<button type="button" class="btn btn-secondary" onclick={openShareDialog}>Share Link</button>
+					<button type="button" class="btn btn-primary" onclick={() => void saveToCloud()}>Save to Cloud</button>
 					<button type="button" class="btn btn-secondary" onclick={saveLocal}>Save Locally</button>
 					<button type="button" class="btn btn-ghost" onclick={loadLocal}>Load Saved</button>
 				</div>
