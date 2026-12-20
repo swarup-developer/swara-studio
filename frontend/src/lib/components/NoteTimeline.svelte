@@ -4,11 +4,13 @@
 	let {
 		events = [],
 		currentIndex = -1,
+		audibleScrub = true,
 		transpose = 0,
 		onAudition
 	}: {
 		events?: NoteEvent[];
 		currentIndex?: number;
+		audibleScrub?: boolean;
 		transpose?: number;
 		onAudition: (index: number) => void;
 	} = $props();
@@ -35,7 +37,7 @@
 					</tr>
 				{:else}
 					{#each events as ev, idx (idx)}
-						<tr class:is-current={idx === currentIndex}>
+						<tr aria-current={idx === currentIndex ? "true" : undefined} class:is-current={idx === currentIndex}>
 							<td>{idx + 1}</td>
 							<td><code>{ev.label}</code></td>
 							<td>
@@ -47,10 +49,10 @@
 								<button
 									type="button"
 									class="btn btn-tiny"
-									aria-label={`Audition event ${idx + 1}: ${ev.label}`}
+									aria-label={`${audibleScrub ? 'Hear' : 'Select'} event ${idx + 1}: ${ev.label}`}
 									onclick={() => onAudition(idx)}
 								>
-									Hear
+									{audibleScrub ? 'Hear' : 'Select'}
 								</button>
 							</td>
 						</tr>

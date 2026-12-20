@@ -17,6 +17,15 @@
 		onPlayNote: (midi: number) => void;
 	} = $props();
 
+	let keyboard: HTMLDivElement;
+	let viewport = $state(0);
+	let width = $state(0);
+	let offset = $state(0);
+
+	function scrollKeys(direction: number) {
+		keyboard.scrollBy({ left: direction * viewport * 0.75 });
+	}
+
 	let lastPointerMidi: number | null = null;
 	let lastPointerAt = 0;
 
@@ -63,8 +72,14 @@
 	}
 </script>
 
-<div id="keyboard" class="keyboard-scroll" role="group" aria-label="Interactive playable keyboard from C3 to C6">
-	<div class="piano-keys">
+{#if width > viewport}
+	<div class="keyboard-nav">
+		<button type="button" class="btn" aria-controls="keyboard" disabled={offset <= 1} onclick={() => scrollKeys(-1)}>Lower keys</button>
+		<button type="button" class="btn" aria-controls="keyboard" disabled={offset + viewport >= width - 1} onclick={() => scrollKeys(1)}>Higher keys</button>
+	</div>
+{/if}
+<div id="keyboard" bind:this={keyboard} bind:clientWidth={viewport} onscroll={() => offset = keyboard.scrollLeft} class="keyboard-scroll" role="group" aria-label="Interactive playable keyboard from C3 to C6">
+	<div class="piano-keys" bind:offsetWidth={width}>
 		{#each chromaticKeys as key (key.midi)}
 			<button
 				type="button"
@@ -82,6 +97,8 @@
 </div>
 
 <style>
+	.keyboard-nav { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .5rem; }
+	.keyboard-nav button:disabled { opacity: .6; cursor: default; }
 	.keyboard-scroll {
 		overflow-x: auto;
 		padding: 0.25rem 0 0.5rem;
@@ -89,8 +106,8 @@
 	.piano-keys {
 		position: relative;
 		display: flex;
-		height: 158px;
-		min-width: 720px;
+		height: 11rem;
+		min-width: 62rem;
 		user-select: none;
 	}
 	.key-white {
@@ -105,15 +122,17 @@
 		justify-content: flex-end;
 		align-items: center;
 		padding: 0.35rem 0.1rem;
-		font-size: 0.68rem;
+		font-size: .8rem;
 		font-weight: 700;
 		white-space: pre-line;
 		cursor: pointer;
 		position: relative;
 		z-index: 1;
 	}
+	.key-white:hover, .key-black:hover { box-shadow: inset 0 -5px var(--accent-strong); }
+	.key-white.active, .key-black.active { box-shadow: inset 0 -5px #0008; }
 	.key-white:focus-visible {
-		z-index: 3;
+		box-shadow: inset 0 0 0 5px #171717;
 		outline-offset: -3px;
 	}
 	.key-white.active {
@@ -125,7 +144,7 @@
 	.key-black {
 		position: absolute;
 		top: 0;
-		width: 2.7%;
+		width: 3.2%;
 		height: 60%;
 		background: var(--black-key);
 		color: #ffffff;
@@ -137,7 +156,7 @@
 		justify-content: flex-end;
 		align-items: center;
 		padding: 0.25rem 0.05rem;
-		font-size: 0.56rem;
+		font-size: .72rem;
 		font-weight: 700;
 		white-space: pre-line;
 		cursor: pointer;

@@ -105,6 +105,7 @@
 	let stepIndex = $state(-1);
 	let nowPlaying = $state('—');
 	let announcement = $state('');
+	let visualStatus = $state('');
 	let activeNotes = $state<Set<number>>(new Set());
 	let selectedDemo = $state('morning-raag');
 	let midiFileInput: HTMLInputElement | undefined = $state();
@@ -159,6 +160,7 @@
 	const noteExpiry = new Map<number, number>();
 
 	function announce(msg: string) {
+		visualStatus = msg;
 		if (!srAlerts) return;
 		announcement = '';
 		requestAnimationFrame(() => {
@@ -251,16 +253,17 @@
 		const ev = parsed.events[idx];
 		if (!ev) return;
 		stepIndex = idx;
-		if (!await ensureInstrumentLoaded()) return;
 		const secPerBeat = 60 / bpm;
 		const dur = ev.durationBeats * secPerBeat;
-		if (audibleScrub) {
+		const playAudio = audibleScrub && await ensureInstrumentLoaded();
+		if (stepIndex !== idx || parsed.events[idx] !== ev) return;
+		if (playAudio) {
 			for (const m of ev.midi) {
 				const shifted = clampMidi(m + transpose);
 				audio.playNote(shifted, { duration: dur, velocity: ev.velocity });
-				highlightNote(shifted, dur * 1000);
 			}
 		}
+		for (const m of ev.midi) highlightNote(clampMidi(m + transpose), dur * 1000);
 		const label = `${ev.label} (${ev.midi.map((m) => midiToWestern(clampMidi(m + transpose))).join(', ')})`;
 		nowPlaying = label;
 		announce(`Event ${idx + 1}: ${label}`);
@@ -851,7 +854,7 @@
 
 		<div class="tb-right">
 			<label class="inline-ctrl">
-				<span class="sr-only">Active Instrument</span>
+				<span>Active Instrument</span>
 				<select
 					bind:value={instrumentId}
 					onchange={(e) => void selectInstrument(e.currentTarget.value)}
@@ -873,6 +876,31 @@
 				Shortcuts
 			</button>
 		</div>
+		<div class="playhead">
+			<label class="slider-field">
+				<span>Progress: {currentBeat.toFixed(1)} / {parsed.totalBeats.toFixed(1)} beats</span>
+				<input
+					type="range"
+					disabled={!parsed.events.length}
+					min="0"
+					max={Math.max(1, parsed.totalBeats)}
+					step="0.25"
+					value={Math.min(currentBeat, Math.max(1, parsed.totalBeats))}
+					oninput={(e) => seekToBeat(parseFloat((e.currentTarget as HTMLInputElement).value))}
+				/>
+			</label>
+			<span class="tempo">{bpm} BPM</span>
+			{#if metronome}
+				<div class="beat-lights" aria-hidden="true">
+					{#each [0, 1, 2, 3] as beat}
+						<span class:current={playing && Math.floor(currentBeat) % 4 === beat}>{beat + 1}</span>
+					{/each}
+				</div>
+			{/if}
+		</div>
+		{#if visualStatus}
+			<div class="feedback" aria-hidden={srAlerts}>{visualStatus}</div>
+		{/if}
 	</section>
 
 	<!-- Suno-style Accessible Tabs -->
@@ -919,7 +947,7 @@
 				<div class="panel-header">
 					<h2>Note Editor</h2>
 					<label class="inline-ctrl">
-						<span class="sr-only">Demo melody</span>
+						<span>Demo melody</span>
 						<select
 							bind:value={selectedDemo}
 							onchange={(e) => loadDemo(e.currentTarget.value)}
@@ -951,7 +979,7 @@
 					{/each}
 				</div>
 
-				<label for="note-input" class="sr-only">Musical notes editor</label>
+				<label for="note-input">Musical notes editor</label>
 				<textarea id="note-input" rows="7" spellcheck="false" bind:value={notes} oninput={() => { scoreRevision++; importRequest++; }} onpaste={(e) => {
 					const match = e.clipboardData?.getData('text/plain').match(/^\/\/ Drum Pattern \((\d+) BPM\)/);
 					if (match) {
@@ -977,18 +1005,6 @@
 						</select>
 					</label>
 				</div>
-
-				<label class="slider-field">
-					<span>Progress: <output>{currentBeat.toFixed(1)}</output> / {parsed.totalBeats.toFixed(1)} beats</span>
-					<input
-						type="range"
-						min="0"
-						max={Math.max(1, parsed.totalBeats)}
-						step="0.25"
-						value={Math.min(currentBeat, Math.max(1, parsed.totalBeats))}
-						oninput={(e) => seekToBeat(parseFloat((e.currentTarget as HTMLInputElement).value))}
-					/>
-				</label>
 
 				<div class="process-box" role="status">
 					<p class="process-msg">{processStatus}</p>
@@ -1144,6 +1160,7 @@
 
 			<NoteTimeline
 				events={parsed.events}
+				{audibleScrub}
 				currentIndex={stepIndex}
 				{transpose}
 				onAudition={(i) => void auditionEvent(i)}
@@ -1225,7 +1242,33 @@
 		align-items: center;
 		gap: 0.55rem;
 	}
+	.playhead {
+		flex: 1 0 100%;
+		display: flex;
+		align-items: center;
+		flex-wrap: wrap;
+		gap: .8rem;
+		border-top: 1px solid var(--border);
+		padding-top: .65rem;
+		font-variant-numeric: tabular-nums;
+	}
+	.playhead .slider-field { flex: 1 1 16rem; min-width: 0; }
+	.tempo { font-size: .9rem; font-weight: 650; }
+	.beat-lights { display: flex; gap: .35rem; }
+	.beat-lights span { border: 1px solid var(--border); border-radius: 50%; padding: .2rem .55rem; }
+	.beat-lights .current { background: var(--accent); color: var(--accent-ink); font-weight: bold; }
+	.feedback {
+		width: 100%;
+		background: var(--bg-input);
+		border-inline-start: 3px solid var(--accent);
+		border-radius: .25rem;
+		padding: .55rem .8rem;
+		font-size: .9rem;
+		overflow-wrap: anywhere;
+	}
+	.tb-left, .tb-right, .inline-ctrl, .inline-ctrl select { min-width: 0; max-width: 100%; }
 	.now-chip {
+		overflow-wrap: anywhere;
 		font-size: 0.88rem;
 		padding: 0.35rem 0.75rem;
 		border-radius: 999px;
@@ -1295,6 +1338,7 @@
 	}
 	.inline-ctrl {
 		display: inline-flex;
+		flex-wrap: wrap;
 		align-items: center;
 		gap: 0.35rem;
 		font-size: 0.82rem;

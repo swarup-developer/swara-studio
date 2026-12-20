@@ -345,7 +345,20 @@
 
 {#if !isAdminPage && !isLoginPage && !blocked}
 <footer class="site-footer">
-	<small>© 2026 Swara Studio</small>
+	<nav aria-label="Footer">
+		<div>
+			<a href={`${base}/blog/`}>Blog & Updates</a>
+			<a href={`${base}/onboarding/`}>Quick Guide</a>
+			<a href={`${base}/help/`}>Help Center</a>
+			<a href={`${base}/contact/`}>Contact Us</a>
+		</div>
+		<div>
+			<a href={`${base}/accessibility/`}>Accessibility</a>
+			<a href={`${base}/privacy/`}>Privacy Policy</a>
+			<a href={`${base}/terms/`}>Terms & DMCA</a>
+		</div>
+	</nav>
+	<small>© 2026 Swara Studio. All rights reserved.</small>
 </footer>
 {/if}
 
@@ -494,10 +507,25 @@
 		flex-direction: column;
 	}
 	.site-footer {
-		text-align: center;
-		padding: 1rem;
+		background: var(--bg-elev);
 		color: var(--text-muted);
 		border-top: 1px solid var(--border);
+		font-size: .9rem;
+	}
+	.site-footer nav, .site-footer small {
+		display: flex;
+		max-width: 1400px;
+		margin: auto;
+		padding: .5rem 1.25rem;
+	}
+	.site-footer nav { justify-content: space-between; flex-wrap: wrap; column-gap: 2rem; }
+	.site-footer div { display: flex; flex-wrap: wrap; column-gap: 1.5rem; }
+	.site-footer a { display: inline-flex; align-items: center; min-height: 44px; color: inherit; text-decoration: none; }
+	.site-footer a:hover, .site-footer a:focus-visible { color: var(--text); text-decoration: underline; }
+	.site-footer small { border-top: 1px solid var(--border); text-align: center; font-size: .82rem; padding-block: .85rem; }
+	@media (max-width: 56rem) {
+		.site-footer nav, .site-footer div, .site-footer small { justify-content: center; }
+		.site-footer div { column-gap: 1rem; }
 	}
 	.menu-btn {
 		display: inline-flex;

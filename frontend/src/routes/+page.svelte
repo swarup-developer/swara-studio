@@ -75,66 +75,54 @@
 
 <main>
 	<div class="hero">
-		<div class="intro">
-			<h1>Hear your notes <em>come alive.</em></h1>
-			<p class="lead">Write a melody in Western notes or Indian Sargam. Hear it on a recorded grand piano, flute, or sitar, right in your browser.</p>
-			<div class="player">
-				<button
-					type="button"
-					class="btn btn-primary"
-					aria-describedby="demo-title"
-					onclick={() => playback === 'playing' || playback === 'loading' ? stop() : void play()}
-				>
-					<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="currentColor">
-						{#if playback === 'playing' || playback === 'loading'}
-							<rect x="4" y="4" width="16" height="16" rx="2" />
-						{:else}
-							<path d="M5 3 Q5 1 7 2 L22 11 Q23 12 22 13 L7 22 Q5 23 5 21Z" />
-						{/if}
-					</svg>
-					{playback === 'loading' ? 'Cancel' : playback === 'playing' ? 'Stop demo' : playback === 'error' ? 'Retry demo' : 'Play demo'}
-				</button>
-				<div class="track">
-					<span id="demo-title">Midnight Grand</span>
-					<span class="length">Piano · {Math.round(duration)} seconds</span>
-					<div class="rail" aria-hidden="true"><div style:width={`${progress * 100}%`}></div></div>
-				</div>
+		<svg class="melody" viewBox="0 0 320 76" fill="none" aria-hidden="true">
+			<defs>
+				<linearGradient id="staff">
+					<stop stop-color="currentColor" stop-opacity="0"/>
+					<stop offset=".5" stop-color="currentColor" stop-opacity=".55"/>
+					<stop offset="1" stop-color="currentColor" stop-opacity="0"/>
+				</linearGradient>
+			</defs>
+			<g stroke="url(#staff)">
+				{#each [0, 8, 16, 24, 32] as y}
+					<path transform="translate(0 {y})" d="M0 22C104 60 216 -16 320 22"/>
+				{/each}
+			</g>
+			<g fill="currentColor">
+				<path d="M103 54V21l39-7v32h-2V22l-35 6v26Z"/>
+				<ellipse cx="98" cy="54" rx="7" ry="5" transform="rotate(-25 98 54)"/>
+				<ellipse cx="135" cy="46" rx="7" ry="5" transform="rotate(-25 135 46)"/>
+				<path d="M181 34V2h2c1 9 14 10 9 24-1-9-6-10-9-12v20Z"/>
+				<ellipse cx="176" cy="34" rx="7" ry="5" transform="rotate(-25 176 34)"/>
+				<path d="M222 43V11h2v32Z"/>
+				<ellipse cx="217" cy="43" rx="7" ry="5" transform="rotate(-25 217 43)"/>
+			</g>
+		</svg>
+		<h1>Hear your notes <em>come alive.</em></h1>
+		<p class="lead">Write in Western notes or Indian Sargam. Play your melody on piano, flute or sitar in your browser.</p>
+		<div class="player">
+			<button
+				type="button"
+				class="btn btn-primary"
+				aria-describedby="demo-title"
+				onclick={() => playback === 'playing' || playback === 'loading' ? stop() : void play()}
+			>
+				<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="currentColor">
+					{#if playback === 'playing' || playback === 'loading'}
+						<rect x="4" y="4" width="16" height="16" rx="2" />
+					{:else}
+						<path d="M5 3 Q5 1 7 2 L22 11 Q23 12 22 13 L7 22 Q5 23 5 21Z" />
+					{/if}
+				</svg>
+				{playback === 'loading' ? 'Cancel' : playback === 'playing' ? 'Stop demo' : playback === 'error' ? 'Retry demo' : 'Play demo'}
+			</button>
+			<div class="track">
+				<span id="demo-title">Midnight Grand</span>
+				<span class="length">Piano · {#if playback === 'playing'}{Math.floor(progress * duration)} / {/if}{Math.round(duration)} seconds</span>
+				<div class="rail" aria-hidden="true"><div style:width={`${progress * 100}%`}></div></div>
 			</div>
-			<p role="status" class:sr-only={playback !== 'error' && playback !== 'loading'}>{message}</p>
 		</div>
-
-		<div class="art" aria-hidden="true">
-			<div class="vinyl" class:spinning={playback === 'playing'}></div>
-			<svg class="sleeve" viewBox="0 0 400 400" fill="none">
-				<defs>
-					<linearGradient id="sky" x2="0" y2="1">
-						<stop stop-color="#101532"/><stop offset=".41" stop-color="#494975"/>
-						<stop offset=".62" stop-color="#f59b66"/><stop offset="1" stop-color="#121930"/>
-					</linearGradient>
-					<linearGradient id="lake" x2="0" y2="1">
-						<stop stop-color="#ae7577"/><stop offset=".32" stop-color="#464265"/><stop offset="1" stop-color="#0c142d"/>
-					</linearGradient>
-					<radialGradient id="glow"><stop stop-color="#ffe6ae" stop-opacity=".64"/><stop offset="1" stop-color="#ffa26c" stop-opacity="0"/></radialGradient>
-				</defs>
-				<path fill="url(#sky)" d="M0 0h400v400H0z"/>
-				{#each Array(68) as _, i}
-					<circle cx={(i * 137) % 400} cy={(i * i * 13 + 23) % 160} r={0.4 + (i % 4) / 5} fill="#ffedcc" opacity=".74"/>
-				{/each}
-				<circle cx="238" cy="177" r="152" fill="url(#glow)"/>
-				<circle cx="238" cy="177" r="48" fill="#ffe8b2"/>
-				<path fill="#685575" d="M0 177L50 144 112 191 146 177 196 210 276 172 306 180 400 120V258H0Z"/>
-				<path fill="#35365b" d="M0 130Q42 153 88 190T179 222L219 245 341 172 400 188V264H0Z"/>
-				<path fill="#161f3c" d="M0 184Q55 189 120 227L197 249H0ZM400 145Q351 183 314 211T241 249H400Z"/>
-				<path fill="url(#lake)" d="M0 246H400V400H0z"/>
-				{#each Array(30) as _, i}
-					<path d={`M${232 - (i * 13 % 37)} ${249 + i * 3.7}h${7 + (i * 19 % 49)}`} stroke="#ffce92" stroke-width="1.6" opacity={0.9 - i / 36}/>
-				{/each}
-				<path d="M0 251Q120 282 200 400H0ZM400 264Q344 272 324 315T232 400H400Z" fill="#10162c"/>
-				<path d="M0 322Q60 305 125 362T400 323V400H0Z" fill="#0b1125"/>
-				<rect x="16" y="16" width="368" height="368" stroke="#ffe6bd" opacity=".55"/>
-				<text x="200" y="358" text-anchor="middle" fill="#ffe6bd" font-size="17" letter-spacing="4" font-family="Georgia,serif">MIDNIGHT GRAND</text>
-			</svg>
-		</div>
+		<p role="status">{message}</p>
 	</div>
 </main>
 
@@ -142,46 +130,39 @@
 	main {
 		flex: 1;
 		display: grid;
-		align-items: center;
-		background: radial-gradient(ellipse at 78% 48%, color-mix(in srgb, #9869ac 14%, transparent), transparent 55%);
+		place-items: center;
+		background: radial-gradient(ellipse at 50% 42%, color-mix(in srgb, var(--accent) 6%, transparent), transparent 62%);
 	}
-	.hero {
-		width: min(1160px, 88%);
-		margin: 0 auto;
-		padding: clamp(3rem, 9vh, 7rem) 0;
-		display: grid;
-		grid-template-columns: 1.08fr 1fr;
-		gap: 6%;
+	.hero { width: min(92%, 68rem); padding: clamp(2rem, 8vh, 6rem) 0; text-align: center; }
+	.melody { width: min(19rem, 80%); color: var(--accent-strong); margin-bottom: 1rem; }
+	h1 { margin: 0; font: 500 clamp(2.5rem, 6.6vw, 5.5rem)/1.08 Georgia, serif; letter-spacing: -.045em; text-wrap: balance; }
+	em { color: var(--accent-strong); }
+	.lead { max-width: 31em; margin: 1.4rem auto 2rem; font-size: 1.125rem; line-height: 1.65; color: var(--text-muted); text-wrap: balance; }
+	.player {
+		width: fit-content;
+		max-width: 100%;
+		margin: auto;
+		padding: .85rem 1.4rem .85rem .85rem;
+		background: var(--bg-elev);
+		border: 1px solid var(--border);
+		border-radius: 2.75rem;
+		box-shadow: var(--shadow);
+		display: flex;
+		justify-content: center;
+		gap: 1.2rem;
+		flex-wrap: wrap;
 		align-items: center;
 	}
-	h1 { margin: 0; font: 500 clamp(3.15rem, 5.5vw, 5.3rem)/1.04 Georgia, serif; letter-spacing: -0.048em; text-wrap: balance; }
-	em { display: block; color: var(--accent-strong); }
-	.lead { max-width: 29em; margin: 1.5rem 0 2rem; font-size: 1.12rem; line-height: 1.7; color: var(--text-muted); }
-	.player { display: flex; gap: 1.4rem; flex-wrap: wrap; align-items: center; }
+	[role='status'] { min-height: 1.5em; margin: 1rem 0 0; }
 	.player button { display: inline-flex; gap: .65rem; align-items: center; justify-content: center; border-radius: 99px; min-height: 54px; min-width: 9.6rem; padding: .85rem 1.3rem; }
-	.track { display: grid; gap: .14rem; font-size: .96rem; font-weight: 650; }
+	.track { min-width: min(10rem, 100%); font-variant-numeric: tabular-nums; display: grid; gap: .14rem; font-size: .96rem; font-weight: 650; text-align: left; }
 	.length, [role='status'] { color: var(--text-muted); font-size: .85rem; font-weight: 400; }
-	.rail { height: 3px; background: var(--border); margin-top: .2rem; }
+	.rail { height: 5px; overflow: hidden; border-radius: 5px; background: var(--border); margin-top: .2rem; }
 	.rail div { height: 100%; background: var(--accent); }
-	.art { position: relative; filter: drop-shadow(0 22px 24px #05071659); }
-	.sleeve { position: relative; display: block; width: 74%; border-radius: 3px; }
-	.vinyl {
-		position: absolute; width: 71%; right: 0; top: 2%; aspect-ratio: 1;
-		border-radius: 50%; border: 3px solid #2b2a34;
-		background: radial-gradient(circle, #13131a 1%, #dd965a 1.5% 23%, transparent 23.5%),
-			repeating-radial-gradient(circle, #0000 0px 2px, #aaa5ca20 2px 3px),
-			conic-gradient(from 20deg, #08090e, #414251 13%, #12131d 23%, #060608 46%, #464752 65%, #14141e 76%, #08090e);
-	}
-	@media (prefers-reduced-motion: no-preference) {
-		.spinning { animation: spin 6s linear infinite; }
-		@keyframes spin { to { transform: rotate(1turn); } }
-	}
 	:global(html[data-theme='high-contrast']) main { background: var(--bg); }
 	:global(html[data-theme='light']) button { background: var(--accent-strong); }
-	@media (max-width: 52rem) {
-		.hero { grid-template-columns: 1fr; gap: 2.5rem; width: min(88%, 33rem); }
-		.art { width: 86%; justify-self: center; }
-		h1 { font-size: clamp(2.35rem, 10vw, 4rem); }
-		.player { gap: 1rem; }
+	@media (max-width: 28rem) {
+		.player { border-radius: 1.5rem; padding: 1rem; flex-direction: column; gap: .75rem; }
+		.track { text-align: center; }
 	}
 </style>
