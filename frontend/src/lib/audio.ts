@@ -94,7 +94,7 @@ async function cachedFetch(url: URL, cacheName: string, timeoutMs: number): Prom
 
 // Locally hosted or browser-cached licensed recordings used with both live and offline audio.
 type Recording = { note: number; file: string; velocity?: number };
-async function createRecordingInstrument(ctx: BaseAudioContext, destination: AudioNode, id: string): Promise<SampledInstrument> {
+async function createRecordingInstrument(ctx: BaseAudioContext, destination: AudioNode, id: string, previewNotes?: number[]): Promise<SampledInstrument> {
 	const url = new URL(`${base}/samples/${id}/manifest.json`, location.href);
 	const res = await cachedFetch(url, 'swara-samples-v1', 10000);
 	if (!res.ok) throw new Error('Recording bank unavailable');
@@ -107,7 +107,14 @@ async function createRecordingInstrument(ctx: BaseAudioContext, destination: Aud
 		return { ...sample, buffer: await ctx.decodeAudioData(await response.arrayBuffer()) };
 	};
 	const entries: Awaited<ReturnType<typeof load>>[] = [];
-	for (let i = 0; i < bank.samples.length; i += 8) entries.push(...await Promise.all(bank.samples.slice(i, i + 8).map(load)));
+	// The homepage only needs the nearest medium-velocity recordings for its fixed score.
+	const samples = previewNotes?.length
+		? [...new Set(previewNotes.map(note => {
+			const distance = (sample: Recording) => Math.abs(sample.note - note) * 128 + Math.abs((sample.velocity ?? 72) - 72);
+			return bank.samples.reduce((a, b) => distance(a) <= distance(b) ? a : b);
+		}))]
+		: bank.samples;
+	for (let i = 0; i < samples.length; i += 8) entries.push(...await Promise.all(samples.slice(i, i + 8).map(load)));
 	const voices = new Set<AudioBufferSourceNode>();
 	return {
 		load: Promise.resolve(),
@@ -123,7 +130,7 @@ async function createRecordingInstrument(ctx: BaseAudioContext, destination: Aud
 			gain.gain.linearRampToValueAtTime(peak, time + 0.003);
 			gain.gain.setTargetAtTime(0.0001, time + duration, 0.095);
 			const pan = ctx.createStereoPanner();
-			pan.pan.value = midiToStereoPan(note, 0.42);
+			pan.pan.value = midiToStereoPan(note, 0.75);
 			source.connect(gain); gain.connect(pan); pan.connect(destination);
 			voices.add(source);
 			source.onended = () => { voices.delete(source); source.disconnect(); gain.disconnect(); pan.disconnect(); };
@@ -212,7 +219,7 @@ function createDrumKitInstrument(ctx: BaseAudioContext, destination: AudioNode):
 	};
 }
 
-async function loadSampledInstrument(ctx: BaseAudioContext, destination: AudioNode, id: string): Promise<SampledInstrument> {
+async function loadSampledInstrument(ctx: BaseAudioContext, destination: AudioNode, id: string, previewNotes?: number[]): Promise<SampledInstrument> {
 	const meta = INSTRUMENT_CATALOG[id] ?? INSTRUMENT_CATALOG['splendid-grand'];
 	if (meta.kind === 'drums') return createDrumKitInstrument(ctx, destination);
 	if (meta.kind === 'recordings') return createRecordingInstrument(ctx, destination, id);
@@ -221,7 +228,7 @@ async function loadSampledInstrument(ctx: BaseAudioContext, destination: AudioNo
 	let inst: SampledInstrument;
 	if (meta.kind === 'splendid') {
 		// Prefer the local recording bank if installed, then the hosted multi-velocity Steinway collection.
-		try { return await createRecordingInstrument(ctx, destination, id); } catch { /* hosted source below */ }
+		try { return await createRecordingInstrument(ctx, destination, id, previewNotes); } catch { /* hosted source below */ }
 		inst = new smplr.SplendidGrandPiano(context, { destination }) as unknown as SampledInstrument;
 	} else if (meta.kind === 'ep') {
 		inst = new smplr.ElectricPiano(context, { instrument: 'CP80', destination }) as unknown as SampledInstrument;
@@ -255,7 +262,7 @@ export const ROOM_PRESETS: { id: RoomPreset; label: string }[] = [
  * Generates a smooth, stereo-decorrelated acoustic impulse response
  * with gentle high-frequency damping so reverb tails sound natural and never metallic.
  */
-function createHallImpulse(ctx: AudioContext, duration = 2.6, decay = 2.75, dampBase = 0.28): AudioBuffer {
+function createHallImpulse(ctx: BaseAudioContext, duration = 2.6, decay = 2.75, dampBase = 0.28): AudioBuffer {
 	const rate = ctx.sampleRate;
 	const length = Math.floor(rate * duration);
 	const impulse = ctx.createBuffer(2, length, rate);
@@ -287,18 +294,138 @@ export function midiToStereoPan(midi: number, width = 0.65): number {
  * Natural logarithmic velocity response so soft playing sounds genuinely intimate.
  */
 function expressVelocity(v: number): number {
-	const clamped = Math.max(0.08, Math.min(1, v));
-	return Math.round(Math.max(18, Math.min(124, Math.pow(clamped, 1.3) * 122)));
+	const clamped = Math.max(0, Math.min(1, v));
+	return Math.round(Math.max(1, Math.min(124, Math.pow(clamped, 1.3) * 122)));
+}
+
+function createMixer(ctx: BaseAudioContext, roomPreset: RoomPreset) {
+	const sampleBus = ctx.createGain();
+
+	// Studio signal chain: dry/wet -> low warmth -> body resonance -> air shelf -> compressor -> master
+	const dryGain = ctx.createGain();
+	const wetGain = ctx.createGain();
+	const reverb = ctx.createConvolver();
+	const rp = ROOM_PARAMS[roomPreset];
+	reverb.buffer = createHallImpulse(ctx, rp.duration, rp.decay, rp.damp);
+
+	const lowShelf = ctx.createBiquadFilter();
+	lowShelf.type = 'lowshelf';
+	lowShelf.frequency.value = 170;
+	lowShelf.gain.value = 1.6;
+
+	const bodyResonance = ctx.createBiquadFilter();
+	bodyResonance.type = 'peaking';
+	bodyResonance.frequency.value = 260;
+	bodyResonance.Q.value = 0.9;
+	bodyResonance.gain.value = 1.4;
+
+	const highShelf = ctx.createBiquadFilter();
+	highShelf.type = 'highshelf';
+	highShelf.frequency.value = 5000;
+	highShelf.gain.value = 1.1;
+
+	const compressor = ctx.createDynamicsCompressor();
+	compressor.threshold.value = -9;
+	compressor.knee.value = 20;
+	compressor.ratio.value = 1.7;
+	compressor.attack.value = 0.01;
+	compressor.release.value = 0.22;
+
+	// Peak protection compressor so dense chords never clip digitally
+	const limiter = ctx.createDynamicsCompressor();
+	limiter.threshold.value = -1.0;
+	limiter.knee.value = 0;
+	limiter.ratio.value = 20;
+	limiter.attack.value = 0.002;
+	limiter.release.value = 0.08;
+
+	const masterGain = ctx.createGain();
+
+	sampleBus.connect(dryGain);
+	sampleBus.connect(wetGain);
+	dryGain.connect(lowShelf);
+	wetGain.connect(reverb);
+	reverb.connect(lowShelf);
+	lowShelf.connect(bodyResonance);
+	bodyResonance.connect(highShelf);
+	highShelf.connect(compressor);
+	compressor.connect(limiter);
+	limiter.connect(masterGain);
+	// Mix L/R after the effects so width also works on hosted stereo samples.
+	const split = ctx.createChannelSplitter(2);
+	const merge = ctx.createChannelMerger(2);
+	masterGain.channelCount = 2;
+	masterGain.channelCountMode = 'explicit';
+	masterGain.connect(split);
+	const sides = [0, 1].map(channel => {
+		const same = ctx.createGain();
+		const cross = ctx.createGain();
+		split.connect(same, channel);
+		split.connect(cross, channel);
+		same.connect(merge, 0, channel);
+		cross.connect(merge, 0, 1 - channel);
+		return { same, cross };
+	});
+	merge.connect(ctx.destination);
+	function setWidth(value: number) {
+		const width = Math.min(1, Math.max(0, value));
+		for (const {same, cross} of sides) {
+			same.gain.value = (1 + width) / 2;
+			cross.gain.value = (1 - width) / 2;
+		}
+	}
+
+	function voice(id: string) {
+		const now = ctx.currentTime;
+		if (id.includes('flute')) {
+			lowShelf.gain.setTargetAtTime(-1.2, now, 0.04);
+			bodyResonance.gain.setTargetAtTime(0.8, now, 0.04);
+			highShelf.gain.setTargetAtTime(2.6, now, 0.04);
+		} else if (id.includes('guitar')) {
+			lowShelf.gain.setTargetAtTime(0.8, now, 0.04);
+			bodyResonance.gain.setTargetAtTime(2.0, now, 0.04);
+			highShelf.gain.setTargetAtTime(2.2, now, 0.04);
+		} else if (id === 'strings') {
+			lowShelf.gain.setTargetAtTime(2.2, now, 0.04);
+			bodyResonance.gain.setTargetAtTime(1.6, now, 0.04);
+			highShelf.gain.setTargetAtTime(0.6, now, 0.04);
+		} else {
+			lowShelf.gain.setTargetAtTime(1.6, now, 0.04);
+			bodyResonance.gain.setTargetAtTime(1.4, now, 0.04);
+			highShelf.gain.setTargetAtTime(1.3, now, 0.04);
+		}
+	}
+
+	return {sampleBus, masterGain, dryGain, wetGain, reverb, setWidth, voice};
+}
+
+type MusicalEvent = { midi: number[]; startBeat: number; durationBeats: number; velocity: number };
+type PerformanceOptions = { humanize?: boolean; autoAccomp?: boolean; sustain?: boolean };
+
+// Both playback paths use the same articulation, dynamics and accompaniment.
+export function performanceNotes(ev: MusicalEvent, seconds: number, transpose: number, opts: PerformanceOptions, elapsed = 0) {
+	const notes = ev.midi.map((m, i) => ({
+		note: Math.max(0, Math.min(127, m + transpose)),
+		offset: opts.humanize && !elapsed ? (Math.random() - 0.5) * 0.018 + i * 0.012 : 0,
+		duration: ev.durationBeats * seconds - elapsed,
+		velocity: Math.max(1 / 127, Math.min(1, ev.velocity + (opts.humanize ? (Math.random() - 0.5) * 0.14 : 0)))
+	}));
+	if (opts.autoAccomp && ev.midi.length === 1 && ev.startBeat % 2 < 0.05) {
+		notes.push({note: Math.max(0, notes[0].note - 12), offset: 0,
+			duration: Math.max(ev.durationBeats * 1.4, 1.8) * seconds - elapsed, velocity: 0.42});
+	}
+	return notes.filter(n => n.duration > 0);
+}
+
+function articulation(seconds: number, sustain: boolean) {
+	return sustain ? seconds * 1.1 + 0.12 : seconds;
 }
 
 export class StudioAudioEngine {
+	constructor(private readonly previewNotes?: number[]) {}
+
 	ctx: AudioContext | null = null;
 	private masterGain: GainNode | null = null;
-	private limiter: DynamicsCompressorNode | null = null;
-	private compressor: DynamicsCompressorNode | null = null;
-	private lowShelf: BiquadFilterNode | null = null;
-	private bodyResonance: BiquadFilterNode | null = null;
-	private highShelf: BiquadFilterNode | null = null;
 	private dryGain: GainNode | null = null;
 	private wetGain: GainNode | null = null;
 	private reverb: ConvolverNode | null = null;
@@ -313,7 +440,11 @@ export class StudioAudioEngine {
 	sustain = true;
 	volume = 0.85;
 	reverbMix = 0.16;
-	stereoWidth = 0.65;
+	private width = 0.65;
+	set stereoWidth(value: number) {
+		this.width = value;
+		this.setWidth(value);
+	}
 	onStatus: (kind: 'ready' | 'loading' | 'fallback', message: string) => void = () => {};
 
 	setRoom(preset: RoomPreset): void {
@@ -329,60 +460,15 @@ export class StudioAudioEngine {
 				window.AudioContext ||
 				(window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
 			this.ctx = new AudioCtx();
-			this.sampleBus = this.ctx.createGain();
-
-			// Studio signal chain: dry/wet -> low warmth -> body resonance -> air shelf -> compressor -> master
-			this.dryGain = this.ctx.createGain();
-			this.wetGain = this.ctx.createGain();
-			this.reverb = this.ctx.createConvolver();
-			const rp = ROOM_PARAMS[this.roomPreset];
-			this.reverb.buffer = createHallImpulse(this.ctx, rp.duration, rp.decay, rp.damp);
-
-			this.lowShelf = this.ctx.createBiquadFilter();
-			this.lowShelf.type = 'lowshelf';
-			this.lowShelf.frequency.value = 170;
-			this.lowShelf.gain.value = 1.6;
-
-			this.bodyResonance = this.ctx.createBiquadFilter();
-			this.bodyResonance.type = 'peaking';
-			this.bodyResonance.frequency.value = 260;
-			this.bodyResonance.Q.value = 0.9;
-			this.bodyResonance.gain.value = 1.4;
-
-			this.highShelf = this.ctx.createBiquadFilter();
-			this.highShelf.type = 'highshelf';
-			this.highShelf.frequency.value = 5000;
-			this.highShelf.gain.value = 1.1;
-
-			this.compressor = this.ctx.createDynamicsCompressor();
-			this.compressor.threshold.value = -9;
-			this.compressor.knee.value = 20;
-			this.compressor.ratio.value = 1.7;
-			this.compressor.attack.value = 0.01;
-			this.compressor.release.value = 0.22;
-
-			// Peak protection compressor so dense chords never clip digitally
-			this.limiter = this.ctx.createDynamicsCompressor();
-			this.limiter.threshold.value = -1.0;
-			this.limiter.knee.value = 0;
-			this.limiter.ratio.value = 20;
-			this.limiter.attack.value = 0.002;
-			this.limiter.release.value = 0.08;
-
-			this.masterGain = this.ctx.createGain();
-
-			this.sampleBus.connect(this.dryGain);
-			this.sampleBus.connect(this.wetGain);
-			this.dryGain.connect(this.lowShelf);
-			this.wetGain.connect(this.reverb);
-			this.reverb.connect(this.lowShelf);
-			this.lowShelf.connect(this.bodyResonance);
-			this.bodyResonance.connect(this.highShelf);
-			this.highShelf.connect(this.compressor);
-			this.compressor.connect(this.limiter);
-			this.limiter.connect(this.masterGain);
-			this.masterGain.connect(this.ctx.destination);
-
+			const mix = createMixer(this.ctx, this.roomPreset);
+			this.sampleBus = mix.sampleBus;
+			this.masterGain = mix.masterGain;
+			this.dryGain = mix.dryGain;
+			this.wetGain = mix.wetGain;
+			this.reverb = mix.reverb;
+			this.setWidth = mix.setWidth;
+			this.setWidth(this.width);
+			this.applyInstrumentVoicing = mix.voice;
 			this.setVolume(this.volume);
 			this.setReverb(this.reverbMix);
 			this.applyInstrumentVoicing(this.currentId);
@@ -393,27 +479,8 @@ export class StudioAudioEngine {
 		return this.ctx;
 	}
 
-	private applyInstrumentVoicing(id: string): void {
-		if (!this.lowShelf || !this.bodyResonance || !this.highShelf || !this.ctx) return;
-		const now = this.ctx.currentTime;
-		if (id.includes('flute')) {
-			this.lowShelf.gain.setTargetAtTime(-1.2, now, 0.04);
-			this.bodyResonance.gain.setTargetAtTime(0.8, now, 0.04);
-			this.highShelf.gain.setTargetAtTime(2.6, now, 0.04);
-		} else if (id.includes('guitar')) {
-			this.lowShelf.gain.setTargetAtTime(0.8, now, 0.04);
-			this.bodyResonance.gain.setTargetAtTime(2.0, now, 0.04);
-			this.highShelf.gain.setTargetAtTime(2.2, now, 0.04);
-		} else if (id === 'strings') {
-			this.lowShelf.gain.setTargetAtTime(2.2, now, 0.04);
-			this.bodyResonance.gain.setTargetAtTime(1.6, now, 0.04);
-			this.highShelf.gain.setTargetAtTime(0.6, now, 0.04);
-		} else {
-			this.lowShelf.gain.setTargetAtTime(1.6, now, 0.04);
-			this.bodyResonance.gain.setTargetAtTime(1.4, now, 0.04);
-			this.highShelf.gain.setTargetAtTime(1.3, now, 0.04);
-		}
-	}
+	private applyInstrumentVoicing: (id: string) => void = () => {};
+	private setWidth: (width: number) => void = () => {};
 
 	setVolume(val: number): void {
 		this.volume = Math.max(0, Math.min(1, val));
@@ -454,7 +521,7 @@ export class StudioAudioEngine {
 		try {
 			let promise = this.pending.get(targetId);
 			if (!promise) {
-				promise = loadSampledInstrument(ctx, this.sampleBus!, targetId);
+				promise = loadSampledInstrument(ctx, this.sampleBus!, targetId, this.previewNotes);
 				this.pending.set(targetId, promise);
 			}
 			const inst = await promise;
@@ -472,7 +539,7 @@ export class StudioAudioEngine {
 		const ctx = this.ensureContext();
 		const when = Math.max(ctx.currentTime, opts.time ?? ctx.currentTime);
 		const baseDur = opts.duration ?? 0.8;
-		const dur = this.sustain ? baseDur * 1.1 + 0.12 : baseDur;
+		const dur = articulation(baseDur, this.sustain);
 		const inst = this.loaded.get(this.currentId);
 		if (!inst) return;
 		inst.start({ note: midi, time: when, duration: dur, velocity: expressVelocity(opts.velocity ?? 0.8) });
@@ -493,32 +560,29 @@ export async function renderEventsToWav(
 	events: { midi: number[]; startBeat: number; durationBeats: number; velocity: number }[],
 	bpm: number,
 	transpose: number,
-	opts: { reverbMix?: number; stereoWidth?: number; sustain?: boolean; instrumentId?: string; room?: RoomPreset; onProgress?: (message: string) => void } = {}
+	opts: PerformanceOptions & { volume?: number; totalBeats?: number; reverbMix?: number; stereoWidth?: number; sustain?: boolean; instrumentId?: string; room?: RoomPreset; onProgress?: (message: string) => void } = {}
 ): Promise<Blob> {
 	const sampleRate = 44100;
 	const secPerBeat = 60 / Math.max(40, Math.min(240, bpm));
-	const totalBeats = events.reduce((m, e) => Math.max(m, e.startBeat + e.durationBeats), 1);
+	const totalBeats = events.reduce((m, e) => Math.max(m, e.startBeat + e.durationBeats), opts.totalBeats ?? 0);
 	const totalSec = totalBeats * secPerBeat + 6;
-	if (totalSec > 600) throw new Error('WAV export supports scores of up to 10 minutes.');
+	if (totalBeats * secPerBeat > 600 + 1e-8) throw new Error('WAV export supports scores of up to 10 minutes.');
 	const offline = new OfflineAudioContext(2, Math.ceil(totalSec * sampleRate), sampleRate);
-	const bus = offline.createGain();
-	const dry = offline.createGain();
-	const wet = offline.createGain();
-	const reverb = offline.createConvolver();
-	const room = ROOM_PARAMS[opts.room ?? 'room'];
-	reverb.buffer = createHallImpulse(offline as unknown as AudioContext, room.duration, room.decay, room.damp);
-	wet.gain.value = opts.reverbMix ?? 0.16;
-	dry.gain.value = 0.85;
-	bus.connect(dry); bus.connect(wet); wet.connect(reverb);
-	const limiter = offline.createDynamicsCompressor();
-	limiter.threshold.value = -2; limiter.ratio.value = 12;
-	dry.connect(limiter); reverb.connect(limiter); limiter.connect(offline.destination);
+	const mix = createMixer(offline, opts.room ?? 'room');
+	const amount = Math.max(0, Math.min(0.85, opts.reverbMix ?? 0.16));
+	mix.wetGain.gain.value = amount * 0.9;
+	mix.dryGain.gain.value = 1 - amount * 0.25;
+	mix.masterGain.gain.value = (opts.volume ?? 0.85) * 0.88;
+	mix.setWidth(opts.stereoWidth ?? 0.65);
+	const id = opts.instrumentId ?? 'splendid-grand';
+	mix.voice(id);
 	opts.onProgress?.('Loading recorded instrument for WAV export...');
-	const instrument = await loadSampledInstrument(offline, bus, opts.instrumentId ?? 'splendid-grand');
+	const instrument = await loadSampledInstrument(offline, mix.sampleBus, id);
 	for (const ev of events) {
-		const time = Math.max(0, ev.startBeat * secPerBeat);
-		const duration = ev.durationBeats * secPerBeat * (opts.sustain === false ? 1 : 1.1);
-		ev.midi.forEach((m, i) => instrument.start({ note: Math.max(21, Math.min(108, m + transpose)), time: time + i * 0.008, duration, velocity: expressVelocity(ev.velocity) }));
+		for (const n of performanceNotes(ev, secPerBeat, transpose, opts)) {
+			instrument.start({ note: n.note, time: Math.max(0, ev.startBeat * secPerBeat + n.offset),
+				duration: articulation(n.duration, opts.sustain !== false), velocity: expressVelocity(n.velocity) });
+		}
 	}
 	opts.onProgress?.('Rendering recorded notes to stereo WAV...');
 	return audioBufferToWavBlob(await offline.startRendering());

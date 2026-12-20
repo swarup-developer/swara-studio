@@ -8,6 +8,7 @@
 	let starting = $state(false);
 	let destroyed = false;
 	let lastSpokenNote = '';
+	let lastSpokenAt = -Infinity;
 	let spokenStatus = $state('');
 	let errorText = $state('');
 	let a4Ref = $state(440);
@@ -81,7 +82,8 @@
 			swara = SARGAM_NAMES[(pc - sargamRoot + 12) % 12];
 			cents = Math.max(-50, Math.min(50, Math.round((midiFloat - midi) * 100)));
 			const key = `${noteName}${octave}:${Math.abs(cents) <= 5 ? 'in' : 'out'}`;
-			if (key !== lastSpokenNote) {
+			if (key !== lastSpokenNote && performance.now() - lastSpokenAt >= 750) {
+				lastSpokenAt = performance.now();
 				lastSpokenNote = key;
 				spokenStatus = `${noteName}${octave} (${swara}), ${Math.abs(cents) <= 5 ? 'in tune' : `${cents > 0 ? 'sharp' : 'flat'} ${Math.abs(cents)} cents`}`;
 			}
@@ -92,6 +94,7 @@
 			swara = '—';
 			cents = 0;
 			lastSpokenNote = '';
+			spokenStatus = '';
 		}
 		rafId = requestAnimationFrame(updatePitch);
 	}
@@ -111,6 +114,12 @@
 				return;
 			}
 			stream = s;
+			s.getAudioTracks()[0]?.addEventListener('ended', () => {
+				if (stream === s) {
+					stopTuner();
+					errorText = 'Microphone disconnected. Reconnect and start again.';
+				}
+			}, {once: true});
 			audioCtx = new AudioContext();
 			const source = audioCtx.createMediaStreamSource(stream);
 			analyser = audioCtx.createAnalyser();
@@ -119,6 +128,7 @@
 			listening = true;
 			updatePitch();
 		} catch {
+			stopTuner();
 			errorText = 'Microphone permission was denied or no microphone was found.';
 		} finally {
 			starting = false;
@@ -127,6 +137,10 @@
 
 	function stopTuner() {
 		listening = false;
+		lastSpokenNote = spokenStatus = '';
+		noteName = swara = '—';
+		octave = '';
+		freq = cents = 0;
 		if (rafId) cancelAnimationFrame(rafId);
 		stream?.getTracks().forEach((t) => t.stop());
 		stream = null;
@@ -187,7 +201,7 @@
 
 		<div class="controls">
 			{#if !listening}
-				<button type="button" class="btn btn-primary" onclick={() => void startTuner()}>Start Microphone</button>
+				<button type="button" class="btn btn-primary" disabled={starting} onclick={() => void startTuner()}>Start Microphone</button>
 			{:else}
 				<button type="button" class="btn" onclick={stopTuner}>Stop Microphone</button>
 			{/if}

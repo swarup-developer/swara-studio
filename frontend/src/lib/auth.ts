@@ -20,6 +20,17 @@ export function getStoredToken(): string | null {
 	}
 }
 
+export const AUTH_CHANGE_KEY = 'swara-session-change';
+
+function notifyAuthChange() {
+	try {
+		localStorage.setItem(AUTH_CHANGE_KEY, crypto.randomUUID());
+	} catch {
+		// Focus refresh also covers browsers with storage disabled.
+	}
+	window.dispatchEvent(new Event('swara-auth-changed'));
+}
+
 export function setStoredToken(_token: string) {
 	if (typeof localStorage === 'undefined') return;
 	// Session is now stored in an HttpOnly; Secure; SameSite=Lax cookie set by the server.
@@ -28,7 +39,7 @@ export function setStoredToken(_token: string) {
 	} catch {
 		// ignore
 	}
-	window.dispatchEvent(new Event('swara-auth-changed'));
+	notifyAuthChange();
 }
 
 export function clearStoredToken() {
@@ -38,7 +49,7 @@ export function clearStoredToken() {
 	} catch {
 		// ignore
 	}
-	window.dispatchEvent(new Event('swara-auth-changed'));
+	notifyAuthChange();
 }
 
 export interface AuthStatus {

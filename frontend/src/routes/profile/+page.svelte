@@ -3,7 +3,6 @@
 	import { base } from '$app/paths';
 	import { goto } from '$app/navigation';
 	import { clearStoredToken, fetchAuthStatus, logoutCurrentUser, type AuthUser } from '$lib/auth';
-	import { buildStudioShareLink } from '$lib/sargam';
 
 	let user = $state<AuthUser | null>(null);
 	let displayName = $state('');
@@ -65,13 +64,7 @@
 	}
 
 	function projectStudioLink(p: CloudProject): string {
-		return buildStudioShareLink({
-			notes: p.notes,
-			bpm: p.bpm,
-			instrument: p.instrument,
-			transpose: p.transpose ?? 0,
-			sargamRoot: p.sargam_root
-		});
+		return `${base}/studio/?project=${encodeURIComponent(p.id)}`;
 	}
 
 	const initials = $derived(

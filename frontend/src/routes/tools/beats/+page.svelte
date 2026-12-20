@@ -158,17 +158,10 @@
 		}
 		ensureAudio();
 		playing = true;
-		let step = 0;
-		const tick = () => {
-			currentStep = step;
-			TRACKS.forEach((tr, r) => {
-				if (grid[r][step]) triggerDrum(tr.id);
-			});
-			step = (step + 1) % STEPS;
-		};
-		tick();
-		const stepMs = (60 / bpm / 4) * 1000;
-		timer = setInterval(tick, stepMs);
+		currentStep = 0;
+		TRACKS.forEach((track, r) => {
+			if (grid[r][0]) triggerDrum(track.id);
+		});
 	}
 
 	function clearGrid() {

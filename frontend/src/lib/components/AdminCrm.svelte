@@ -82,7 +82,8 @@
 				{ headers: { Authorization: `Bearer ${token}` } }
 			);
 			if (reqId !== notesReqId) return;
-			notes = res.ok ? ((await res.json()) as Note[]) : [];
+			const loaded = res.ok ? ((await res.json()) as Note[]) : [];
+			if (reqId === notesReqId) notes = loaded;
 		} catch {
 			if (reqId === notesReqId) notes = [];
 		}
@@ -90,6 +91,7 @@
 
 	async function addNote() {
 		if (!selected || !newNote.trim()) return;
+		const selection = notesReqId;
 		busy = true;
 		errorText = '';
 		try {
@@ -106,6 +108,7 @@
 				})
 			});
 			const d = await res.json();
+			if (selection !== notesReqId) return;
 			if (!res.ok) {
 				errorText = d.error ?? 'Failed to save note.';
 				return;
@@ -115,7 +118,7 @@
 			statusText = 'CRM note saved.';
 			await loadLeads();
 		} catch {
-			errorText = 'Network error while saving CRM note.';
+			if (selection === notesReqId) errorText = 'Network error while saving CRM note.';
 		} finally {
 			busy = false;
 		}
@@ -123,6 +126,7 @@
 
 	async function sendReply() {
 		if (!selected || !replySubject.trim() || !replyBody.trim()) return;
+		const selection = notesReqId;
 		busy = true;
 		errorText = '';
 		statusText = '';
@@ -142,6 +146,7 @@
 				})
 			});
 			const d = await res.json();
+			if (selection !== notesReqId) return;
 			if (!res.ok) {
 				errorText = d.error ?? 'Could not send email reply.';
 				return;
@@ -154,7 +159,7 @@
 			}
 			await loadLeads();
 		} catch {
-			errorText = 'Network error while saving CRM note.';
+			if (selection === notesReqId) errorText = 'Network error while sending reply.';
 		} finally {
 			busy = false;
 		}

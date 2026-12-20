@@ -22,7 +22,7 @@ const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 
 const SARGAM_NAMES = ['Sa', 're', 'Re', 'ga', 'Ga', 'Ma', 'Ma#', 'Pa', 'dha', 'Dha', 'ni', 'Ni'];
 
 export function clampMidi(midi: number): number {
-	return Math.max(21, Math.min(108, midi));
+	return Math.max(0, Math.min(127, Math.round(midi)));
 }
 
 export function midiToWestern(midi: number): string {
@@ -52,7 +52,7 @@ export function parseWestern(token: string, defaultOctave = 4): number | null {
 	}
 	const octave = m[3] !== undefined ? parseInt(m[3], 10) : defaultOctave;
 	const midi = (octave + 1) * 12 + semi;
-	return midi >= 21 && midi <= 108 ? midi : null;
+	return midi >= 0 && midi <= 127 ? midi : null;
 }
 
 export function parseSargam(token: string, rootMidi = 60): number | null {
@@ -83,7 +83,7 @@ export function parseSargam(token: string, rootMidi = 60): number | null {
 	};
 	if (!Object.prototype.hasOwnProperty.call(map, s)) return null;
 	const midi = rootMidi + map[s] + octShift;
-	return midi >= 21 && midi <= 108 ? midi : null;
+	return midi >= 0 && midi <= 127 ? midi : null;
 }
 
 function stripInlineComment(line: string): string {
@@ -142,20 +142,35 @@ export function parseScore(input: string, defaultOctave = 4, sargamRootMidi = 60
 	const events: NoteEvent[] = [];
 	const unknown: string[] = [];
 	let beat = 0;
+	let end = 0;
+	let velocity: number | undefined;
 
 	const tokens = tokenize(input);
 	const indian = tokens.flatMap(t => t.split(/[\s\[\]:]+/)).some(t => parseSargam(t, sargamRootMidi) !== null && parseWestern(t, defaultOctave) === null);
 	const parseNote = (t: string) => indian ? parseSargam(t, sargamRootMidi) ?? parseWestern(t, defaultOctave) : parseWestern(t, defaultOctave) ?? parseSargam(t, sargamRootMidi);
 	for (const raw of tokens) {
+		// @beat positions overlapping voices. !velocity affects only the next event.
+		if (raw.startsWith('@') || raw.startsWith('!')) {
+			const value = Number(raw.slice(1));
+			if (raw.length < 2 || !Number.isFinite(value) || value < 0) unknown.push(raw);
+			else if (raw.startsWith('@') && value <= 1e8) {
+				end = Math.max(end, beat);
+				beat = value;
+			} else if (raw.startsWith('!') && value > 0 && value <= 1) velocity = value;
+			else unknown.push(raw);
+			continue;
+		}
+		const noteVelocity = velocity;
+		velocity = undefined;
 		const lastColon = raw.lastIndexOf(':');
 		let body = raw;
 		let duration = 1;
 		if (lastColon > 0) {
 			const durStr = raw.slice(lastColon + 1);
 			const maybeDur = Number(durStr);
-			if (!Number.isFinite(maybeDur) || maybeDur <= 0 || maybeDur > 16) {
+			if (!Number.isFinite(maybeDur) || maybeDur <= 0 || maybeDur > 1e8) {
 				unknown.push(`${raw} (bad duration)`);
-				body = raw.slice(0, lastColon);
+				continue;
 			} else {
 				body = raw.slice(0, lastColon);
 				duration = maybeDur;
@@ -188,7 +203,7 @@ export function parseScore(input: string, defaultOctave = 4, sargamRootMidi = 60
 					startBeat: beat,
 					durationBeats: duration,
 					label: body,
-					velocity: 0.78
+					velocity: noteVelocity ?? 0.78
 				});
 				beat += duration;
 			}
@@ -207,7 +222,7 @@ export function parseScore(input: string, defaultOctave = 4, sargamRootMidi = 60
 				startBeat: beat,
 				durationBeats: duration,
 				label: body,
-				velocity: 0.84
+				velocity: noteVelocity ?? 0.84
 			});
 			beat += duration;
 		} else {
@@ -215,22 +230,27 @@ export function parseScore(input: string, defaultOctave = 4, sargamRootMidi = 60
 		}
 	}
 
-	return { events, totalBeats: beat, unknown };
+	return { events: events.sort((a, b) => a.startBeat - b.startBeat), totalBeats: Math.max(end, beat), unknown };
 }
 
-export function eventsToNotationText(events: NoteEvent[]): string {
+export function eventsToNotationText(events: NoteEvent[], totalBeats = 0): string {
 	const tokens: string[] = [];
 	let cursor = 0;
-	for (const ev of events) {
-		const gap = Number((ev.startBeat - cursor).toFixed(4));
-		if (gap > 0.0005) {
-			tokens.push(gap === 1 ? '-' : `-:${gap}`);
-		}
-		const dur = Number(ev.durationBeats.toFixed(4));
-		const body = ev.midi.length > 1 ? `[${ev.midi.map(midiToWestern).join(' ')}]` : midiToWestern(ev.midi[0]);
-		tokens.push(dur === 1 ? body : `${body}:${dur}`);
-		cursor = ev.startBeat + ev.durationBeats;
+	let end = 0;
+	function rest(gap: number) {
+		if (gap > 1e-9) tokens.push(gap === 1 ? '-' : `-:${Number(gap.toFixed(10))}`);
 	}
+	for (const ev of events) {
+		if (ev.startBeat < cursor - 1e-9) tokens.push(`@${ev.startBeat}`);
+		else rest(ev.startBeat - cursor);
+		const chord = ev.midi.length > 1;
+		const body = chord ? `[${ev.midi.map(midiToWestern).join(' ')}]` : midiToWestern(ev.midi[0]);
+		if (ev.velocity !== (chord ? 0.78 : 0.84)) tokens.push(`!${ev.velocity}`);
+		tokens.push(ev.durationBeats === 1 ? body : `${body}:${ev.durationBeats}`);
+		cursor = ev.startBeat + ev.durationBeats;
+		end = Math.max(end, cursor);
+	}
+	if (totalBeats > end) rest(totalBeats - cursor);
 	return tokens.join(' ');
 }
 

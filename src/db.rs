@@ -238,7 +238,6 @@ pub fn init_db(db_path: &str, now_unix: i64) -> Result<(Connection, Option<Strin
         let _ = std::fs::create_dir_all(parent);
     }
     let conn = Connection::open(db_path)?;
-
     // High-concurrency SQLite tuning for 1,000-2,000+ concurrent users
     conn.execute_batch(
         "
@@ -250,6 +249,17 @@ pub fn init_db(db_path: &str, now_unix: i64) -> Result<(Connection, Option<Strin
         PRAGMA foreign_keys = ON;
         ",
     )?;
+
+    // Only seed newly created tables. An empty existing table may be intentional.
+    let new_table = |name: &str| -> Result<bool> {
+        conn.query_row(
+            "SELECT NOT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
+            params![name],
+            |row| row.get(0),
+        )
+    };
+    let seed_help = new_table("help_articles")?;
+    let seed_blog = new_table("blog_posts")?;
 
     conn.execute_batch(
         "
@@ -412,8 +422,12 @@ pub fn init_db(db_path: &str, now_unix: i64) -> Result<(Connection, Option<Strin
     if !has_transpose {
         conn.execute("ALTER TABLE projects ADD COLUMN transpose INTEGER NOT NULL DEFAULT 0", [])?;
     }
-    seed_help_articles(&conn)?;
-    seed_blog_posts(&conn)?;
+    if seed_help {
+        seed_help_articles(&conn)?;
+    }
+    if seed_blog {
+        seed_blog_posts(&conn)?;
+    }
     seed_default_settings(&conn)?;
     let owner_token = ensure_owner_account(&conn, now_unix)?;
     Ok((conn, owner_token))
@@ -1350,6 +1364,27 @@ pub fn delete_user_project(conn: &Connection, owner_username: &str, id: &str) ->
 #[cfg(test)]
 mod security_tests {
     use super::*;
+
+    #[test]
+    fn deleted_content_stays_deleted_after_restart() {
+        let path = std::env::temp_dir().join(format!("swara-content-{}.db", random_hex(8)));
+        let db_path = path.to_str().unwrap();
+        {
+            let (conn, _) = init_db(db_path, 1).unwrap();
+            assert!(conn.execute("DELETE FROM blog_posts", []).unwrap() > 0);
+            assert!(conn.execute("DELETE FROM help_articles", []).unwrap() > 0);
+        }
+        {
+            let (conn, _) = init_db(db_path, 2).unwrap();
+            let count: i64 = conn.query_row(
+                "SELECT (SELECT COUNT(*) FROM blog_posts) + (SELECT COUNT(*) FROM help_articles)",
+                [],
+                |row| row.get(0),
+            ).unwrap();
+            assert_eq!(count, 0);
+        }
+        std::fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn password_hash_and_legacy_compatibility() {

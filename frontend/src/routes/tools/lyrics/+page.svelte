@@ -61,24 +61,47 @@
 			.filter(Boolean).length
 	);
 
-	function onQueryInput() {
+	let searchId = 0;
+	let activeSuggestion = $state(-1);
+	function dismissSuggestions() {
 		clearTimeout(debounceTimer);
-		const q = query.trim();
-		if (q.length < 3) {
-			suggestReqId++;
-			suggestions = [];
-			showSuggestions = false;
-			return;
+		suggestReqId++;
+		activeSuggestion = -1;
+		showSuggestions = false;
+	}
+	function suggestionKey(e: KeyboardEvent) {
+		if (e.key === 'Escape' && showSuggestions) {
+			e.preventDefault();
+			dismissSuggestions();
+		} else if (e.key === 'Tab') dismissSuggestions();
+		else if (suggestions.length && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+			e.preventDefault();
+			showSuggestions = true;
+			const count = suggestions.length;
+			activeSuggestion = e.key === 'ArrowDown' ? (activeSuggestion + 1) % count :
+				activeSuggestion <= 0 ? count - 1 : activeSuggestion - 1;
+			requestAnimationFrame(() => document.getElementById(`lyric-option-${activeSuggestion}`)?.scrollIntoView({block: 'nearest'}));
+		} else if (showSuggestions && activeSuggestion >= 0 && e.key === 'Enter') {
+			e.preventDefault();
+			selectSuggestion(suggestions[activeSuggestion]);
 		}
+	}
+	function onQueryInput(value: string) {
+		dismissSuggestions();
+		searchId++;
+		loading = false;
+		suggestions = [];
+		const q = value.trim();
+		if (q.length < 3) return;
+		const reqId = suggestReqId;
 		debounceTimer = setTimeout(async () => {
-			const reqId = ++suggestReqId;
 			try {
 				const res = await fetch(`https://lrclib.net/api/search?q=${encodeURIComponent(q)}`);
 				if (!res.ok || reqId !== suggestReqId) return;
 				const data = (await res.json()) as LyricTrack[];
 				if (reqId !== suggestReqId) return;
 				suggestions = (Array.isArray(data) ? data : [])
-					.filter((t) => Boolean(t.plainLyrics || t.syncedLyrics))
+					.filter((t) => Boolean(t.syncedLyrics || (!syncedOnly && t.plainLyrics)))
 					.slice(0, 6);
 				showSuggestions = suggestions.length > 0;
 			} catch {
@@ -94,7 +117,9 @@
 		const q = searchTerm.trim();
 		if (q.length < 2) return;
 		query = q;
-		showSuggestions = false;
+		const id = ++searchId;
+		dismissSuggestions();
+		suggestions = [];
 		loading = true;
 		errorText = '';
 		statusText = '';
@@ -106,29 +131,34 @@
 			if (!res.ok) throw new Error(`Lyrics API returned HTTP ${res.status}`);
 			const data = (await res.json()) as LyricTrack[];
 			const usable = Array.isArray(data)
-				? data.filter((t) => Boolean(t.plainLyrics || t.syncedLyrics))
+				? data.filter((t) => Boolean(t.syncedLyrics || t.plainLyrics))
 				: [];
+			if (id !== searchId) return;
 			results = usable;
 			if (usable.length > 0) {
-				selected = usable[0];
-				viewMode = usable[0].plainLyrics ? 'plain' : 'synced';
-				statusText = `Found ${usable.length} matching tracks.`;
+				selected = filteredResults[0] ?? null;
+				viewMode = !syncedOnly && selected?.plainLyrics ? 'plain' : 'synced';
+				statusText = `Found ${filteredResults.length} matching tracks.`;
 			} else {
 				statusText = 'No lyrics found for that search. Try adding the artist name.';
 			}
 		} catch (err) {
+			if (id !== searchId) return;
 			errorText = err instanceof Error ? err.message : 'Unable to reach the lyrics service.';
 		} finally {
-			loading = false;
+			if (id === searchId) loading = false;
 		}
 	}
 
 	function selectSuggestion(track: LyricTrack) {
-		showSuggestions = false;
+		dismissSuggestions();
+		searchId++;
+		loading = false;
+		errorText = '';
 		query = `${track.trackName} ${track.artistName}`;
 		results = [track, ...suggestions.filter((s) => s.id !== track.id)];
 		selected = track;
-		viewMode = track.plainLyrics ? 'plain' : 'synced';
+		viewMode = !syncedOnly && track.plainLyrics ? 'plain' : 'synced';
 		lyricFilter = '';
 		statusText = `Loaded "${track.trackName}" by ${track.artistName}.`;
 	}
@@ -186,7 +216,14 @@
 				required
 				minlength="2"
 				bind:value={query}
-				oninput={onQueryInput}
+				role="combobox"
+				aria-autocomplete="list"
+				aria-expanded={showSuggestions}
+				aria-controls="lyric-options"
+				aria-activedescendant={showSuggestions && activeSuggestion >= 0 ? `lyric-option-${activeSuggestion}` : undefined}
+				onkeydown={suggestionKey}
+				onblur={() => dismissSuggestions()}
+				oninput={(e) => onQueryInput(e.currentTarget.value)}
 				onfocus={() => { if (suggestions.length > 0) showSuggestions = true; }}
 				placeholder="Search song title or artist (e.g., Tum Hi Ho, Coldplay Yellow)..."
 				autocomplete="off"
@@ -196,18 +233,15 @@
 			</button>
 		</div>
 
-		{#if showSuggestions && suggestions.length > 0}
-			<ul class="suggestions" role="listbox" aria-label="Search suggestions">
-				{#each suggestions as s (s.id)}
-					<li>
-						<button type="button" onclick={() => selectSuggestion(s)}>
-							<span><strong>{s.trackName}</strong> — {s.artistName}</span>
-							{#if s.syncedLyrics}<span class="pill">LRC</span>{/if}
-						</button>
-					</li>
-				{/each}
-			</ul>
-		{/if}
+		<ul id="lyric-options" hidden={!showSuggestions} class="suggestions" role="listbox" aria-label="Search suggestions">
+			{#each suggestions as s, i (s.id)}
+				<li role="option" aria-selected={activeSuggestion === i} id={`lyric-option-${i}`}
+					tabindex="-1" onmousedown={(e) => e.preventDefault()} onclick={() => selectSuggestion(s)} onkeydown={suggestionKey}>
+					<span><strong>{s.trackName}</strong> — {s.artistName}</span>
+					{#if s.syncedLyrics}<span class="pill">LRC</span>{/if}
+				</li>
+			{/each}
+		</ul>
 	</form>
 
 	<div class="quick-chips" aria-label="Quick search examples">
@@ -226,12 +260,13 @@
 				<input
 					type="checkbox"
 					bind:checked={syncedOnly}
-					onchange={() => {
-						if (syncedOnly && selected && !selected.syncedLyrics) {
-							const firstSynced = results.find((t) => Boolean(t.syncedLyrics)) ?? null;
-							selected = firstSynced;
-							if (firstSynced) viewMode = 'synced';
-						}
+					onchange={(event) => {
+						dismissSuggestions();
+						suggestions = [];
+						const only = event.currentTarget.checked;
+						if (only && !selected?.syncedLyrics) selected = results.find(t => t.syncedLyrics) ?? null;
+						if (!only && !selected) selected = results[0] ?? null;
+						viewMode = only || !selected?.plainLyrics ? 'synced' : 'plain';
 					}}
 				/>
 				<span>Synced LRC only ({results.filter((t) => Boolean(t.syncedLyrics)).length})</span>
@@ -246,9 +281,10 @@
 						type="button"
 						class="result-row"
 						class:active={selected?.id === t.id}
+						aria-pressed={selected?.id === t.id}
 						onclick={() => {
 							selected = t;
-							viewMode = t.plainLyrics ? 'plain' : 'synced';
+							viewMode = !syncedOnly && t.plainLyrics ? 'plain' : 'synced';
 							lyricFilter = '';
 						}}
 					>
@@ -276,7 +312,7 @@
 							</p>
 						</div>
 						<div class="viewer-actions">
-							{#if selected.plainLyrics && selected.syncedLyrics}
+							{#if !syncedOnly && selected.plainLyrics && selected.syncedLyrics}
 								<button
 									type="button"
 									class="btn"
@@ -344,6 +380,7 @@
 		flex: 1;
 		min-width: 240px;
 	}
+	.suggestions[hidden] { display: none; }
 	.suggestions {
 		list-style: none;
 		margin: 0;
@@ -355,7 +392,7 @@
 		flex-direction: column;
 		gap: 0.2rem;
 	}
-	.suggestions button {
+	.suggestions li {
 		width: 100%;
 		display: flex;
 		justify-content: space-between;
@@ -369,7 +406,7 @@
 		color: var(--text);
 		cursor: pointer;
 	}
-	.suggestions button:hover {
+	.suggestions li[aria-selected="true"], .suggestions li:hover {
 		background: var(--bg-input);
 	}
 	.quick-chips {

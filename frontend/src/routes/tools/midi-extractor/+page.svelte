@@ -1,11 +1,12 @@
 <script lang="ts">
 	import { base } from '$app/paths';
 	import { parseMidiBuffer } from '$lib/midi';
-	import { midiToWestern } from '$lib/parser';
+	import { eventsToNotationText } from '$lib/parser';
 	import { WESTERN_NOTE_NAMES, convertWesternTokensToSargam, buildStudioShareLink } from '$lib/sargam';
 
 	let fileReqId = 0;
 	let fileName = $state('');
+	let percussion = $state(false);
 	let bpm = $state(120);
 	let sargamRoot = $state(60); // C4
 	let westernText = $state('');
@@ -23,25 +24,17 @@
 		errorText = '';
 		statusText = '';
 		try {
+			if (file.size > 5_000_000) throw new Error('MIDI file exceeds 5 MB.');
 			const buffer = await file.arrayBuffer();
 			if (reqId !== fileReqId) return;
 			const parsed = parseMidiBuffer(buffer);
+			if (!parsed.events.length) throw new Error('This file has no playable notes.');
+			percussion = parsed.percussion;
 			fileName = file.name;
 			bpm = Math.round(parsed.bpm);
-			const tokens: string[] = [];
-			let cursor = 0;
-			for (const ev of parsed.events) {
-				const gap = Number((ev.startBeat - cursor).toFixed(3));
-				if (gap > 0.01) tokens.push(`-:${gap}`);
-				const names = ev.midi.map(midiToWestern);
-				const dur = Number(Math.max(0.0625, ev.durationBeats).toFixed(3));
-				const baseTok = names.length === 1 ? names[0] : `[${names.join(' ')}]`;
-				tokens.push(dur === 1 ? baseTok : `${baseTok}:${dur}`);
-				cursor = ev.startBeat + ev.durationBeats;
-			}
-			westernText = tokens.join(' ');
-			noteCount = parsed.events.length;
-			statusText = `Extracted ${noteCount} note events from "${file.name}" (${bpm} BPM).`;
+			westernText = eventsToNotationText(parsed.events, parsed.totalBeats);
+			noteCount = parsed.events.reduce((count, event) => count + event.midi.length, 0);
+			statusText = `Extracted ${noteCount} notes from "${file.name}" (${bpm} BPM).`;
 		} catch (err) {
 			if (reqId !== fileReqId) return;
 			errorText = err instanceof Error ? err.message : 'Could not parse MIDI file.';
@@ -51,6 +44,8 @@
 	}
 
 	async function copyText(text: string, label: string) {
+		errorText = '';
+		statusText = '';
 		try {
 			await navigator.clipboard.writeText(text);
 			statusText = `Copied ${label} notes to clipboard.`;
@@ -67,12 +62,12 @@
 		a.href = url;
 		a.download = name;
 		a.click();
-		URL.revokeObjectURL(url);
+		setTimeout(() => URL.revokeObjectURL(url), 1000);
 	}
 
 	const studioLink = $derived(
 		westernText
-			? buildStudioShareLink({ notes: westernText, bpm, instrument: 'splendid-grand', sargamRoot })
+			? buildStudioShareLink({ notes: westernText, bpm, instrument: percussion ? 'drum-kit' : 'splendid-grand', sargamRoot })
 			: `${base}/studio/`
 	);
 </script>
@@ -85,7 +80,7 @@
 	<header class="head">
 		<a class="back-link" href={`${base}/tools/`}>← Back to Tools</a>
 		<h1>MIDI-to-Notes Extractor</h1>
-		<p class="lead">Drop any <code>.mid</code> file to extract clean Western and Indian Sargam notation — 100% locally in your browser.</p>
+		<p class="lead">Select a <code>.mid</code> file to extract clean Western and Indian Sargam notation — 100% locally in your browser.</p>
 	</header>
 
 	<section class="upload-card">
@@ -112,8 +107,8 @@
 				<div class="panel-head">
 					<h2>Western Notes ({noteCount} notes • {bpm} BPM)</h2>
 					<div class="btn-row">
-						<button type="button" class="btn" onclick={() => void copyText(westernText, 'Western')}>Copy</button>
-						<button type="button" class="btn" onclick={() => downloadTxt(westernText, 'western')}>.txt</button>
+						<button type="button" class="btn" onclick={() => void copyText(westernText, 'Western')}>Copy Western notes</button>
+						<button type="button" class="btn" onclick={() => downloadTxt(westernText, 'western')}>Download Western .txt</button>
 						<a class="btn btn-primary" href={studioLink}>Open in Studio</a>
 					</div>
 				</div>
@@ -124,8 +119,8 @@
 				<div class="panel-head">
 					<h2>Indian Sargam Notes</h2>
 					<div class="btn-row">
-						<button type="button" class="btn" onclick={() => void copyText(sargamText, 'Sargam')}>Copy</button>
-						<button type="button" class="btn" onclick={() => downloadTxt(sargamText, 'sargam')}>.txt</button>
+						<button type="button" class="btn" onclick={() => void copyText(sargamText, 'Sargam')}>Copy Sargam notes</button>
+						<button type="button" class="btn" onclick={() => downloadTxt(sargamText, 'sargam')}>Download Sargam .txt</button>
 					</div>
 				</div>
 				<pre class="notes-box">{sargamText}</pre>

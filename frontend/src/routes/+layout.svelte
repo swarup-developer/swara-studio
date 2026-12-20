@@ -2,7 +2,8 @@
 	import { base } from '$app/paths';
 	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
-	import { fetchAuthStatus, logoutCurrentUser, type AuthUser } from '$lib/auth';
+	import { setContext } from 'svelte';
+	import { AUTH_CHANGE_KEY, AUTH_TOKEN_KEY, fetchAuthStatus, logoutCurrentUser, type AuthUser } from '$lib/auth';
 	import '../app.css';
 
 	let { children } = $props();
@@ -12,8 +13,7 @@
 	let scale = $state<'100' | '125' | '150'>('100');
 	let menuOpen = $state(false);
 	let menuWrap: HTMLElement | undefined = $state();
-	let profileMenuOpen = $state(false);
-	let profileMenuWrap: HTMLElement | undefined = $state();
+	let menuButton: HTMLButtonElement | undefined = $state();
 	let siteBanner = $state('');
 	let siteTagline = $state('Play, Learn, Create');
 	let siteMode = $state('online');
@@ -52,18 +52,26 @@
 	const authRequired = $derived(isProtectedAppPage && authChecked && !authTransientError && !currentUser);
 
 	let authRequest = 0;
+	setContext('studio-account', () => currentUser?.username);
+	function storageChanged(e: StorageEvent) {
+		if (!e.key || e.key === AUTH_CHANGE_KEY || e.key === AUTH_TOKEN_KEY) {
+			currentUser = null;
+			authChecked = false;
+			void refreshAuth();
+		}
+	}
+
 	async function refreshAuth() {
 		const request = ++authRequest;
 		const { user, transientError } = await fetchAuthStatus();
 		if (request !== authRequest) return;
-		currentUser = user;
+		if (!transientError) currentUser = user;
 		authTransientError = transientError;
 		authChecked = true;
 	}
 
 	async function handleSignOut() {
 		menuOpen = false;
-		profileMenuOpen = false;
 		const ok = await logoutCurrentUser();
 		if (!ok) {
 			alert('Could not sign out cleanly. Please check your connection and try again.');
@@ -78,7 +86,7 @@
 			try {
 				if (page.url.hash) {
 					sessionStorage.setItem('swara-pending-hash', page.url.hash);
-				}
+				} else sessionStorage.removeItem('swara-pending-hash');
 			} catch {
 				// ignore storage errors
 			}
@@ -106,10 +114,11 @@
 
 	const menuItems = $derived([
 		{ href: `${base}/`, label: 'Home' },
+		...(!currentUser && authChecked ? [{ href: `${base}/login/`, label: 'Sign In or Create Account' }] : []),
 		{ href: `${base}/tools/`, label: 'Tools' },
 		{ href: `${base}/studio/`, label: 'Live Studio' },
 		{ href: `${base}/tools/lyrics/`, label: 'Lyrics Finder' },
-		{ href: `${base}/profile/`, label: 'My Profile' },
+		...(currentUser ? [{ href: `${base}/profile/`, label: 'My Profile & Password' }] : []),
 		{ href: `${base}/downloads/`, label: 'Download Center' },
 		{ href: `${base}/settings/`, label: 'Settings' },
 		{ href: `${base}/blog/`, label: 'Blog & Updates' },
@@ -127,7 +136,7 @@
 	function isActive(href: string): boolean {
 		const path = page.url.pathname;
 		if (href === `${base}/`) return path === `${base}/` || path === base;
-		return path.startsWith(href);
+		return path.startsWith(href) && !menuItems.some(item => item.href.length > href.length && path.startsWith(item.href));
 	}
 
 	$effect(() => {
@@ -170,37 +179,45 @@
 		void refreshAuth();
 		const statusPoll = setInterval(refreshSiteStatus, 10000);
 		window.addEventListener('swara-settings-updated', refreshSiteStatus);
-		window.addEventListener('swara-auth-changed', refreshAuth);
-		window.addEventListener('storage', refreshAuth);
+		const sessionChanged = () => {
+			if (!currentUser) authChecked = false;
+			void refreshAuth();
+		};
+		window.addEventListener('swara-auth-changed', sessionChanged);
+		window.addEventListener('storage', storageChanged);
+		window.addEventListener('focus', refreshAuth);
 		const onBeforeInstall = (e: Event) => {
 			e.preventDefault();
 			deferredInstall = e as typeof deferredInstall;
 		};
-		const onDocClick = (e: MouseEvent) => {
+		const onDocClick = (e: Event) => {
 			if (menuOpen && menuWrap && !menuWrap.contains(e.target as Node)) {
 				menuOpen = false;
 			}
-			if (profileMenuOpen && profileMenuWrap && !profileMenuWrap.contains(e.target as Node)) {
-				profileMenuOpen = false;
-			}
 		};
 		const onKey = (e: KeyboardEvent) => {
-			if (e.key === 'Escape') {
-				if (menuOpen) menuOpen = false;
-				if (profileMenuOpen) profileMenuOpen = false;
+			if (e.key === 'Escape' && menuOpen) {
+				if (e.target instanceof HTMLSelectElement) { e.stopPropagation(); return; }
+				e.preventDefault();
+				e.stopPropagation();
+				menuOpen = false;
+				menuButton?.focus();
 			}
 		};
 		window.addEventListener('beforeinstallprompt', onBeforeInstall);
 		document.addEventListener('click', onDocClick);
-		document.addEventListener('keydown', onKey);
+		document.addEventListener('keydown', onKey, true);
+		document.addEventListener('focusin', onDocClick);
 		return () => {
 			clearInterval(statusPoll);
 			window.removeEventListener('swara-settings-updated', refreshSiteStatus);
-			window.removeEventListener('swara-auth-changed', refreshAuth);
-			window.removeEventListener('storage', refreshAuth);
+			window.removeEventListener('swara-auth-changed', sessionChanged);
+			window.removeEventListener('storage', storageChanged);
+			window.removeEventListener('focus', refreshAuth);
 			window.removeEventListener('beforeinstallprompt', onBeforeInstall);
 			document.removeEventListener('click', onDocClick);
-			document.removeEventListener('keydown', onKey);
+			document.removeEventListener('keydown', onKey, true);
+			document.removeEventListener('focusin', onDocClick);
 		};
 	});
 </script>
@@ -233,108 +250,68 @@
 			</span>
 		</a>
 
-		<div class="header-actions">
-			{#if deferredInstall}
-				<button type="button" class="btn btn-secondary" onclick={() => void installApp()}>
-					Install App
-				</button>
-			{/if}
-			<a class="btn btn-primary studio-cta" href={`${base}/tools/`}>Tools</a>
+		<div class="menu-wrap" bind:this={menuWrap}>
+			<button
+				type="button"
+				class="btn menu-btn"
+				bind:this={menuButton}
+				aria-expanded={menuOpen}
+				aria-controls="site-menu"
+				onclick={() => (menuOpen = !menuOpen)}
+			>
+				<svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+					<path d="M2 4h12M2 8h12M2 12h12" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+				</svg>
+				<span>Menu</span>
+			</button>
 
-			{#if !currentUser && authChecked}
-				<a class="btn btn-secondary" href={`${base}/login/`}>Sign In</a>
-			{:else if currentUser}
-				<div class="menu-wrap" bind:this={profileMenuWrap}>
-					<button
-						type="button"
-						class="btn profile-btn"
-						aria-expanded={profileMenuOpen}
-						aria-controls="profile-submenu"
-						aria-label={`Profile menu for ${currentUser.display_name}`}
-						onclick={() => { profileMenuOpen = !profileMenuOpen; menuOpen = false; }}
-					>
-						<span class="profile-avatar" aria-hidden="true">{(currentUser.display_name || 'U').trim().charAt(0).toUpperCase()}</span>
-						<span class="profile-label">Profile</span>
-					</button>
-
-					{#if profileMenuOpen}
-						<nav id="profile-submenu" class="menu-dropdown profile-dropdown" aria-label="Profile submenu">
-							<div class="profile-summary">
-								<strong>{currentUser.display_name}</strong>
-								<small>{currentUser.username}</small>
-							</div>
-							<ul>
-								<li><a href={`${base}/profile/`} onclick={() => (profileMenuOpen = false)}>My Profile &amp; Password</a></li>
-								<li><a href={`${base}/downloads/`} onclick={() => (profileMenuOpen = false)}>Download Center</a></li>
-								<li><a href={`${base}/settings/`} onclick={() => (profileMenuOpen = false)}>Settings &amp; Storage</a></li>
-								{#if currentUser.role === 'owner' || currentUser.role === 'writer' || currentUser.role === 'reader'}
-									<li><a href={`${base}/admin/`} onclick={() => (profileMenuOpen = false)}>Admin Console</a></li>
-								{/if}
-							</ul>
-							<button type="button" class="btn signout-btn" onclick={() => { profileMenuOpen = false; void handleSignOut(); }}>
-								Sign Out
-							</button>
-						</nav>
+			{#if menuOpen}
+				<nav id="site-menu" class="menu-dropdown" aria-label="Site navigation">
+					{#if currentUser}
+						<div class="identity">Signed in as {currentUser.display_name}</div>
 					{/if}
-				</div>
+					<ul>
+						{#each menuItems as item (item.href)}
+							<li>
+								<a
+									href={item.href}
+									aria-current={isActive(item.href) ? 'page' : undefined}
+									onclick={() => (menuOpen = false)}
+								>
+									{item.label}
+								</a>
+							</li>
+						{/each}
+					</ul>
+
+					<div class="menu-settings" role="group" aria-label="Display settings">
+						<label class="ctrl-field">
+							<span>Theme</span>
+							<select bind:value={theme}>
+								<option value="dark">Dark Studio</option>
+								<option value="high-contrast">High Contrast</option>
+								<option value="light">Soft Light</option>
+							</select>
+						</label>
+						<label class="ctrl-field">
+							<span>Text Size</span>
+							<select bind:value={scale}>
+								<option value="100">100%</option>
+								<option value="125">125%</option>
+								<option value="150">150%</option>
+							</select>
+						</label>
+						{#if deferredInstall}
+							<button type="button" class="btn" onclick={() => void installApp()}>Install App</button>
+						{/if}
+						{#if currentUser}
+							<button type="button" class="btn signout-btn" onclick={() => void handleSignOut()}>
+								Sign Out ({currentUser.display_name})
+							</button>
+						{/if}
+					</div>
+				</nav>
 			{/if}
-
-			<div class="menu-wrap" bind:this={menuWrap}>
-				<button
-					type="button"
-					class="btn menu-btn"
-					aria-expanded={menuOpen}
-					aria-controls="site-menu"
-					onclick={() => (menuOpen = !menuOpen)}
-				>
-					<svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-						<path d="M2 4h12M2 8h12M2 12h12" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
-					</svg>
-					<span>Menu</span>
-				</button>
-
-				{#if menuOpen}
-					<nav id="site-menu" class="menu-dropdown" aria-label="Site navigation">
-						<ul>
-							{#each menuItems as item (item.href)}
-								<li>
-									<a
-										href={item.href}
-										aria-current={isActive(item.href) ? 'page' : undefined}
-										onclick={() => (menuOpen = false)}
-									>
-										{item.label}
-									</a>
-								</li>
-							{/each}
-						</ul>
-
-						<div class="menu-settings" role="group" aria-label="Display settings">
-							<label class="ctrl-field">
-								<span>Theme</span>
-								<select bind:value={theme}>
-									<option value="dark">Dark Studio</option>
-									<option value="high-contrast">High Contrast</option>
-									<option value="light">Soft Light</option>
-								</select>
-							</label>
-							<label class="ctrl-field">
-								<span>Text Size</span>
-								<select bind:value={scale}>
-									<option value="100">100%</option>
-									<option value="125">125%</option>
-									<option value="150">150%</option>
-								</select>
-							</label>
-							{#if currentUser}
-								<button type="button" class="btn signout-btn" onclick={() => void handleSignOut()}>
-									Sign Out ({currentUser.display_name})
-								</button>
-							{/if}
-						</div>
-					</nav>
-				{/if}
-			</div>
 		</div>
 	</div>
 </header>
@@ -347,6 +324,8 @@
 		<main class="availability"><h1>{siteMode === 'maintenance' ? 'Scheduled maintenance' : 'Swara Studio is offline'}</h1><p role="status">{maintenanceMessage || 'Please check back shortly.'}</p><p>Availability updates automatically.</p><button class="btn" onclick={refreshSiteStatus}>Check again</button> <a href={`${base}/admin/`}>Admin sign in</a></main>
 	{:else if !isPublicAuthPage && !authChecked}
 		<main class="availability"><h1>Swara Studio</h1><p role="status">Checking session...</p></main>
+	{:else if !isPublicAuthPage && !currentUser && authTransientError}
+		<main class="availability"><p role="alert">Could not verify your session.</p><button class="btn" onclick={refreshAuth}>Retry</button></main>
 	{:else if authRequired}
 		<main class="availability">
 			<h1>Sign in required</h1>
@@ -355,70 +334,15 @@
 		</main>
 	{:else}
 		{#if statusUnavailable && !isRecoveryPage}<p class="availability" role="status">Live site status is unavailable. Some online features may not work.</p>{/if}
-		{@render children()}
+		{#key isProtectedAppPage ? currentUser?.username : null}
+			{@render children()}
+		{/key}
 	{/if}
 </div>
 
 {#if !isAdminPage && !isLoginPage && !blocked}
 <footer class="site-footer">
-	<div class="footer-grid">
-		<div class="footer-brand">
-			<div class="footer-logo">
-				<svg class="brand-mark small" width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-					<path d="M9 18V5l12-2v13" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
-					<circle cx="6" cy="18" r="3" fill="currentColor" />
-					<circle cx="18" cy="16" r="3" fill="currentColor" />
-				</svg>
-				<strong>Swara Studio</strong>
-			</div>
-			<p>
-				Turn written notes into expressive, lifelike music. Crafted to be welcoming and effortless
-				for blind, low-vision, and sighted musicians everywhere.
-			</p>
-			<div class="footer-pills" aria-label="Platform highlights">
-				<span>Installable App</span>
-				<span>Local-First Privacy</span>
-				<span>WCAG 2.2 Ready</span>
-			</div>
-		</div>
-
-		<nav aria-label="Studio and learning links" class="footer-col">
-			<h2>Studio &amp; Learning</h2>
-			<ul>
-				<li><a href={`${base}/`}>Home</a></li>
-				<li><a href={`${base}/studio/`}>Live Studio</a></li>
-				<li><a href={`${base}/downloads/`}>Download Center</a></li>
-				<li><a href={`${base}/settings/`}>Settings</a></li>
-				<li><a href={`${base}/onboarding/`}>Quick Guide</a></li>
-				<li><a href={`${base}/help/`}>Help Center</a></li>
-			</ul>
-		</nav>
-
-		<nav aria-label="Updates and support links" class="footer-col">
-			<h2>Updates &amp; Support</h2>
-			<ul>
-				<li><a href={`${base}/blog/`}>Blog &amp; Announcements</a></li>
-				<li><a href={`${base}/contact/`}>Contact Us</a></li>
-				{#if currentUser && (currentUser.role === 'owner' || currentUser.role === 'writer' || currentUser.role === 'reader')}
-					<li><a href={`${base}/admin/`}>Admin Console</a></li>
-				{/if}
-			</ul>
-		</nav>
-
-		<nav aria-label="Legal and accessibility links" class="footer-col">
-			<h2>Trust &amp; Legal</h2>
-			<ul>
-				<li><a href={`${base}/accessibility/`}>Accessibility Statement</a></li>
-				<li><a href={`${base}/privacy/`}>Privacy Policy</a></li>
-				<li><a href={`${base}/terms/`}>Terms &amp; DMCA Report</a></li>
-			</ul>
-		</nav>
-	</div>
-
-	<div class="footer-bottom">
-		<p>© 2026 Swara Studio. A client-side digital instrument and music-learning space.</p>
-		<p>Users are responsible for the rights to any melody they input, save, or share.</p>
-	</div>
+	<small>© 2026 Swara Studio</small>
 </footer>
 {/if}
 
@@ -491,21 +415,6 @@
 		font-size: 1.4rem;
 		font-weight: 800;
 	}
-	.brand-mark.small {
-		width: 34px;
-		height: 34px;
-		font-size: 1.1rem;
-	}
-	.header-actions {
-		display: flex;
-		align-items: center;
-		gap: 0.6rem;
-	}
-	.studio-cta {
-		display: inline-flex;
-		align-items: center;
-		text-decoration: none;
-	}
 	.menu-wrap {
 		position: relative;
 	}
@@ -516,8 +425,10 @@
 		position: absolute;
 		right: 0;
 		top: calc(100% + 0.5rem);
-		width: 280px;
-		max-width: calc(100vw - 2rem);
+		width: min(20rem, calc(100vw - 2.5rem));
+		max-height: calc(100dvh - 7rem);
+		overflow-y: auto;
+		overscroll-behavior: contain;
 		background: var(--bg-elev);
 		border: 1px solid var(--border);
 		border-radius: 14px;
@@ -558,7 +469,7 @@
 		padding-top: 0.65rem;
 		border-top: 1px solid var(--border);
 		display: grid;
-		grid-template-columns: 1fr 1fr;
+		grid-template-columns: 1fr;
 		gap: 0.5rem;
 	}
 	.ctrl-field {
@@ -580,132 +491,28 @@
 		flex-direction: column;
 	}
 	.site-footer {
-		border-top: 1px solid var(--border);
-		background: var(--bg-elev);
-		padding: 2.25rem 1.25rem 1.5rem;
+		text-align: center;
+		padding: 1rem;
 		color: var(--text-muted);
-		font-size: 0.88rem;
-	}
-	.footer-grid {
-		max-width: 1280px;
-		margin: 0 auto 2rem;
-		display: grid;
-		grid-template-columns: minmax(250px, 1.8fr) repeat(3, minmax(145px, 1fr));
-		gap: 1.75rem;
-	}
-	@media (max-width: 900px) {
-		.footer-grid {
-			grid-template-columns: repeat(2, minmax(0, 1fr));
-		}
-	}
-	@media (max-width: 560px) {
-		.footer-grid {
-			grid-template-columns: 1fr;
-		}
-	}
-	.footer-pills {
-		display: flex;
-		flex-wrap: wrap;
-		gap: 0.4rem;
-		margin-top: 0.85rem;
-	}
-	.footer-pills span {
-		font-size: 0.72rem;
-		font-weight: 700;
-		padding: 0.2rem 0.6rem;
-		border-radius: 999px;
-		border: 1px solid var(--border);
-		background: var(--bg-input);
-		color: var(--secondary);
-	}
-	.footer-logo {
-		display: inline-flex;
-		align-items: center;
-		gap: 0.6rem;
-		color: var(--text);
-		font-size: 1.1rem;
-		margin-bottom: 0.7rem;
-	}
-	.footer-brand p {
-		margin: 0;
-		max-width: 44ch;
-		line-height: 1.55;
-	}
-	.footer-col h2 {
-		margin: 0 0 0.75rem;
-		font-size: 0.86rem;
-		text-transform: uppercase;
-		letter-spacing: 0.06em;
-		color: var(--text);
-	}
-	.footer-col ul {
-		list-style: none;
-		margin: 0;
-		padding: 0;
-		display: flex;
-		flex-direction: column;
-		gap: 0.45rem;
-	}
-	.footer-col a {
-		color: var(--text-muted);
-		text-decoration: none;
-		font-weight: 500;
-	}
-	.footer-col a:hover {
-		color: var(--accent);
-		text-decoration: underline;
-	}
-	.footer-bottom {
-		max-width: 1280px;
-		margin: 0 auto;
-		padding-top: 1.2rem;
 		border-top: 1px solid var(--border);
-		display: flex;
-		flex-wrap: wrap;
-		justify-content: space-between;
-		gap: 0.5rem 1.5rem;
-		font-size: 0.8rem;
-	}
-	.footer-bottom p {
-		margin: 0;
 	}
 	.menu-btn {
 		display: inline-flex;
 		align-items: center;
-		gap: 0.45rem;
-	}
-	.signout-btn {
-		width: 100%;
 		justify-content: center;
-		margin-top: 0.35rem;
-	}
-	.profile-btn {
-		display: inline-flex;
-		align-items: center;
 		gap: 0.45rem;
 	}
-	.profile-avatar {
-		width: 22px;
-		height: 22px;
-		border-radius: 50%;
-		background: var(--accent);
-		color: #000;
-		font-weight: 800;
-		font-size: 0.78rem;
-		display: inline-grid;
-		place-items: center;
-	}
-	.profile-summary {
-		padding: 0.5rem 0.65rem 0.65rem;
-		border-bottom: 1px solid var(--border);
-		margin-bottom: 0.35rem;
-		display: flex;
-		flex-direction: column;
-		gap: 0.1rem;
-	}
-	.profile-summary small {
-		color: var(--text-muted);
-		font-size: 0.78rem;
-		word-break: break-all;
+	.menu-btn[aria-expanded='true'] { border-color: var(--accent); }
+	.identity { padding: 0.5rem 0.75rem; color: var(--text-muted); overflow-wrap: anywhere; }
+	.brand-text { overflow-wrap: anywhere; }
+	.brand-mark { flex-shrink: 0; padding: 7px; }
+	.menu-dropdown a, .signout-btn { overflow-wrap: anywhere; }
+	@media (max-width: 32rem) {
+		.header-inner { padding: 0.6rem 0.8rem; gap: 0.5rem; }
+		.brand { gap: 0.45rem; }
+		.brand-text small { display: none; }
+		.brand-mark { width: 32px; height: 32px; }
+		.menu-btn { min-width: 0; padding-inline: 0.65rem; }
+		.menu-dropdown { width: calc(100vw - 1.6rem); }
 	}
 </style>

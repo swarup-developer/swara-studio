@@ -1,7 +1,10 @@
 <script lang="ts">
+	import { replaceState } from '$app/navigation';
+	import { page } from '$app/state';
+	import { getContext, untrack } from 'svelte';
 	import { base } from '$app/paths';
 	import {
-		StudioAudioEngine,
+		StudioAudioEngine, performanceNotes,
 		INSTRUMENT_CATALOG,
 		ROOM_PRESETS,
 		renderEventsToWav,
@@ -52,6 +55,26 @@
 	];
 
 	const audio = new StudioAudioEngine();
+	const account = getContext<() => string | undefined>('studio-account');
+	let project = $state<{ id: string; title: string } | null>(null);
+	let cloudBusy = $state(false);
+	let loadError = $state('');
+	let scoreRevision = 0;
+	let importRequest = 0;
+	let projectRevision = 0;
+	function detachProject() {
+		importRequest++;
+		projectRevision++;
+		scoreRevision++;
+		loadError = '';
+		project = null;
+		if (location.hash || new URL(location.href).searchParams.has('project')) {
+			const url = new URL(location.href);
+			url.hash = '';
+			url.searchParams.delete('project');
+			replaceState(url, page.state);
+		}
+	}
 
 	let activeTab = $state<StudioTab>('compose');
 	let hydrated = $state(false);
@@ -101,9 +124,21 @@
 
 	const parsed = $derived(parseScore(notes, 4, sargamRootMidi));
 	const currentInstrument = $derived(INSTRUMENT_CATALOG[instrumentId] ?? INSTRUMENT_CATALOG['splendid-grand']);
-	const currentSignature = $derived(`${notes}|${bpm}|${transpose}|${sargamRootMidi}`);
+	const currentSignature = $derived(`${notes}|${sargamRootMidi}`);
 
-	// Mark processed state stale if user modifies notes/BPM/transpose/tonic
+	// Transport changes keep the score and playhead. Discard scheduled
+	// notes in the lookahead window and invalidate the downloadable MIDI.
+	$effect(() => {
+		void bpm;
+		void transpose;
+		void instrumentId;
+		untrack(() => {
+			if (!processedReady || processedSignature !== currentSignature) return;
+			processedMidiBlob = null; // Rebuild lazily when downloading during a tempo change.
+			if (playing) seekToBeat(currentBeat);
+		});
+	});
+
 	$effect(() => {
 		const sig = currentSignature;
 		if (processedReady && sig !== processedSignature) {
@@ -179,7 +214,7 @@
 
 	async function selectInstrument(id: string, forceRetry = false) {
 		const safeId = Object.prototype.hasOwnProperty.call(INSTRUMENT_CATALOG, id) ? id : 'splendid-grand';
-		if (instrumentId !== safeId || playing || preparing) stopPlayback();
+		if (playing || preparing || paused) stopPlayback();
 		instrumentId = safeId;
 		audio.ensureContext();
 		await audio.selectInstrument(safeId, forceRetry);
@@ -189,6 +224,7 @@
 		if (!key || !(key in DEMO_PRESETS)) return;
 		const preset = DEMO_PRESETS[key];
 		stopPlayback();
+		detachProject();
 		selectedDemo = key;
 		notes = preset.notes;
 		bpm = preset.bpm;
@@ -198,7 +234,7 @@
 
 	async function ensureInstrumentLoaded(): Promise<boolean> {
 		audio.ensureContext();
-		if (!audio.hasLoaded(instrumentId)) {
+		if (audio.currentId !== instrumentId || !audio.hasLoaded(instrumentId)) {
 			await audio.selectInstrument(instrumentId, true);
 		}
 		return audio.hasLoaded(instrumentId);
@@ -217,7 +253,7 @@
 		stepIndex = idx;
 		if (!await ensureInstrumentLoaded()) return;
 		const secPerBeat = 60 / bpm;
-		const dur = Math.max(0.25, ev.durationBeats * secPerBeat);
+		const dur = ev.durationBeats * secPerBeat;
 		if (audibleScrub) {
 			for (const m of ev.midi) {
 				const shifted = clampMidi(m + transpose);
@@ -233,8 +269,11 @@
 	function seekToBeat(beat: number) {
 		const clamped = Math.max(0, Math.min(parsed.totalBeats, beat));
 		currentBeat = clamped;
-		lastMetroBeat = Math.floor(clamped) - 1;
-		nextEventIdx = parsed.events.findIndex((ev) => ev.startBeat >= clamped - 0.001);
+		lastMetroBeat = Math.ceil(clamped) - 1;
+		noteExpiry.clear();
+		activeNotes = new Set();
+		nowPlaying = '—';
+		nextEventIdx = parsed.events.findIndex((ev) => ev.startBeat + ev.durationBeats > clamped);
 		if (nextEventIdx === -1) nextEventIdx = parsed.events.length;
 		clearScheduledTimeouts();
 		audio.stopAll();
@@ -251,7 +290,16 @@
 			announce(processStatus);
 			return false;
 		}
-		const blob = exportEventsToMidi(parsed.events, bpm, transpose);
+		let blob: Blob;
+		try {
+			blob = exportEventsToMidi(parsed.events, bpm, transpose, parsed.totalBeats, instrumentId === 'drum-kit');
+		} catch (error) {
+			processedReady = false;
+			processedMidiBlob = null;
+			processStatus = error instanceof Error ? error.message : 'Could not build MIDI.';
+			announce(processStatus);
+			return false;
+		}
 		processedMidiBlob = blob;
 		processedMidiBytes = blob.size;
 		processedSignature = currentSignature;
@@ -269,10 +317,8 @@
 			paused = true;
 			if (timerId) clearInterval(timerId);
 			timerId = null;
-			clearScheduledTimeouts();
-			audio.stopAll();
-			nextEventIdx = parsed.events.findIndex(ev => ev.startBeat >= currentBeat);
-			if (nextEventIdx < 0) nextEventIdx = parsed.events.length;
+			seekToBeat(currentBeat);
+			processStatus = 'Playback paused.';
 			announce(`Paused at beat ${currentBeat.toFixed(1)}`);
 			return;
 		}
@@ -280,21 +326,18 @@
 			const ok = processAndBuildMidi();
 			if (!ok) return;
 		}
-		const ctx = audio.ensureContext();
+		let ctx: AudioContext;
 		const generation = ++playGeneration;
 		preparing = true;
 		processStatus = "Loading recorded samples...";
 		try {
+			ctx = audio.ensureContext();
 			if (!await ensureInstrumentLoaded()) { if (generation === playGeneration) processStatus = "Recorded samples unavailable. Retry playback."; return; }
 			await ctx.resume();
 		} catch { if (generation === playGeneration) processStatus = "Unable to start audio. Please retry."; return; }
 		finally { if (generation === playGeneration) preparing = false; }
 		if (generation !== playGeneration) return;
-		if (!paused || currentBeat >= parsed.totalBeats) {
-			currentBeat = 0;
-			nextEventIdx = 0;
-			lastMetroBeat = -1;
-		}
+		seekToBeat(currentBeat >= parsed.totalBeats ? 0 : currentBeat);
 		paused = false;
 		playing = true;
 		processStatus = "Playing recorded notes.";
@@ -303,6 +346,7 @@
 
 		if (timerId) clearInterval(timerId);
 		timerId = setInterval(schedulerTick, 25);
+		schedulerTick();
 		if (!rafId) startRenderLoop();
 	}
 
@@ -322,7 +366,8 @@
 		nowPlaying = '—';
 		noteExpiry.clear();
 		activeNotes = new Set();
-		announce('Playback stopped.');
+		processStatus = 'Playback stopped.';
+		announce(processStatus);
 	}
 
 	function schedulerTick() {
@@ -335,8 +380,16 @@
 		lastTickAudioTime = now;
 		currentBeat += deltaSec / secPerBeat;
 
+		if (currentBeat >= parsed.totalBeats) {
+			if (!loop || parsed.totalBeats <= 0) {
+				stopPlayback();
+				return;
+			}
+			seekToBeat(currentBeat % parsed.totalBeats);
+			lastMetroBeat = -1;
+		}
 		const wholeBeat = Math.floor(currentBeat);
-		if (metronome && wholeBeat > lastMetroBeat && wholeBeat <= Math.ceil(parsed.totalBeats)) {
+		if (metronome && wholeBeat > lastMetroBeat && wholeBeat < parsed.totalBeats) {
 			lastMetroBeat = wholeBeat;
 			playMetronomeClick(wholeBeat % 4 === 0);
 		}
@@ -348,16 +401,18 @@
 
 			const offsetSec = Math.max(0, (ev.startBeat - currentBeat) * secPerBeat);
 			const eventTime = now + offsetSec;
-			const dur = Math.max(0.04, ev.durationBeats * secPerBeat);
+			const elapsed = Math.max(0, currentBeat - ev.startBeat) * secPerBeat;
 			const idx = nextEventIdx;
-
-			ev.midi.forEach((m, i) => {
-				const shifted = clampMidi(m + transpose);
-				const jitterTime = humanize ? (Math.random() - 0.5) * 0.018 + i * 0.012 : 0;
-				const jitterVel = humanize ? (Math.random() - 0.5) * 0.14 : 0;
-				const vel = Math.max(0.35, Math.min(1, ev.velocity + jitterVel));
-				const when = Math.max(now, eventTime + jitterTime);
-				audio.playNote(shifted, { time: when, duration: dur, velocity: vel });
+			const scheduled = performanceNotes(ev, secPerBeat, transpose, {humanize, autoAccomp}, elapsed);
+			if (!scheduled.length) {
+				nextEventIdx++;
+				continue;
+			}
+			for (const n of scheduled) {
+				const shifted = n.note;
+				const dur = n.duration;
+				const when = Math.max(now, eventTime + n.offset);
+				audio.playNote(shifted, {time: when, duration: dur, velocity: n.velocity});
 
 				const delayMs = Math.max(0, (when - now) * 1000);
 				const tId = setTimeout(() => {
@@ -367,16 +422,6 @@
 					nowPlaying = `${ev.label} (${midiToWestern(shifted)})`;
 				}, delayMs);
 				scheduledTimeouts.add(tId);
-			});
-
-			// Auto-Accompaniment: warm left-hand bass root note on strong beats for solo melodies
-			if (autoAccomp && ev.midi.length === 1 && ev.startBeat % 2 < 0.05) {
-				const bassNote = clampMidi(ev.midi[0] + transpose - 12);
-				audio.playNote(bassNote, {
-					time: Math.max(now, eventTime),
-					duration: Math.max(dur * 1.4, secPerBeat * 1.8),
-					velocity: 0.42
-				});
 			}
 
 			const rowDelay = Math.max(0, offsetSec * 1000);
@@ -388,39 +433,36 @@
 
 			nextEventIdx += 1;
 		}
-
-		if (currentBeat >= parsed.totalBeats + 0.5) {
-			if (loop) {
-				seekToBeat(0);
-				lastTickAudioTime = now;
-			} else {
-				stopPlayback();
-			}
-		}
 	}
 
 	function insertChord(token: string) {
+		scoreRevision++;
+		importRequest++;
 		const sep = notes.length > 0 && !notes.endsWith(' ') && !notes.endsWith('\n') ? ' ' : '';
 		notes = `${notes}${sep}${token}`;
 		announce(`Inserted ${token}`);
 	}
 
 	async function handleImportFile(file: File) {
+		const request = ++importRequest;
 		try {
 			if (file.size > 5_000_000) throw new Error('Music file exceeds the 5 MB import limit.');
 			if (/\.(xml|musicxml)$/i.test(file.name)) {
 				const text = await file.text();
+				if (request !== importRequest) return;
 				const imported = parseMusicXmlText(text);
 				if (imported.events.length === 0) {
 					announce('MusicXML file contained no playable notes.');
 					return;
 				}
 				stopPlayback();
-				notes = `# Imported from ${file.name}\n` + eventsToNotationText(imported.events);
+				detachProject();
+				notes = `# Imported from ${file.name}\n` + eventsToNotationText(imported.events, imported.totalBeats);
 				announce(`Imported ${imported.events.length} MusicXML events from ${file.name}.`);
 				return;
 			}
 			const buf = await file.arrayBuffer();
+			if (request !== importRequest) return;
 			const imported = parseMidiBuffer(buf);
 			if (imported.events.length === 0) {
 				announce('MIDI file contained no playable notes.');
@@ -428,10 +470,13 @@
 			}
 			stopPlayback();
 			bpm = imported.bpm;
-			notes = `# Imported from ${file.name}\n` + eventsToNotationText(imported.events);
+			if (imported.percussion) instrumentId = 'drum-kit';
+			else if (instrumentId === 'drum-kit') instrumentId = 'splendid-grand';
+			detachProject();
+			notes = `# Imported from ${file.name}\n` + eventsToNotationText(imported.events, imported.totalBeats);
 			announce(`Imported ${imported.events.length} MIDI events from ${file.name} at ${imported.bpm} BPM.`);
 		} catch (err) {
-			announce(err instanceof Error ? err.message : 'Failed to read music file.');
+			if (request === importRequest) announce(err instanceof Error ? err.message : 'Failed to read music file.');
 		}
 	}
 
@@ -453,8 +498,11 @@
 	}
 
 	function exportMidi() {
-		if (!processedReady && !processAndBuildMidi()) return;
-		const blob = processedMidiBlob ?? exportEventsToMidi(parsed.events, bpm, transpose);
+		if (!processedMidiBlob && !processAndBuildMidi()) return;
+		if (playing) processStatus = 'Playing recorded notes.';
+		else if (paused) processStatus = 'Playback paused.';
+		const blob = processedMidiBlob;
+		if (!blob) return;
 		downloadBlob(blob, 'swara-studio-composition.mid');
 		announce('Downloaded MIDI file.');
 	}
@@ -471,6 +519,7 @@
 			const wav = await renderEventsToWav(parsed.events, bpm, transpose, {
 				reverbMix: reverbPct / 100,
 				stereoWidth: stereoPct / 100,
+				volume: volumePct / 100, autoAccomp, humanize, totalBeats: parsed.totalBeats,
 				instrumentId, room: roomPreset, onProgress: announce,
 				sustain
 			});
@@ -526,10 +575,16 @@
 		shareStatus = 'Select the link above and press Ctrl+C to copy.';
 	}
 
+	function localKey() {
+		const name = account();
+		if (!name) throw new Error('Sign in first.');
+		return `swara-saved-score:${encodeURIComponent(name)}`;
+	}
+
 	function saveLocal() {
 		try {
 			localStorage.setItem(
-				'swara-saved-score',
+				localKey(),
 				JSON.stringify({ notes, bpm, transpose, sargamRootMidi, instrument: instrumentId })
 			);
 			announce('Composition saved locally in your browser.');
@@ -538,19 +593,48 @@
 		}
 	}
 
+	async function openProject(id: string) {
+		const revision = scoreRevision;
+		cloudBusy = true;
+		try {
+			const res = await fetch(`${base}/api/projects`, { cache: 'no-store' });
+			if (!res.ok) throw new Error();
+			const rows = await res.json();
+			const row = rows.find((item: {id: string}) => item.id === id);
+			if (!row) throw new Error();
+			if (revision !== scoreRevision) return;
+			stopPlayback();
+			notes = row.notes;
+			project = {id: row.id, title: row.title};
+			bpm = row.bpm;
+			transpose = row.transpose ?? 0;
+			sargamRootMidi = row.sargam_root;
+			instrumentId = row.instrument;
+			processStatus = `Opened ${row.title}.`;
+		} catch {
+			loadError = 'Could not open the cloud project. Return to Profile and try again.';
+		} finally {
+			cloudBusy = false;
+		}
+	}
+
 	async function saveToCloud() {
+		if (cloudBusy || !account()) return;
+		const revision = projectRevision;
 		if (!notes.trim()) {
 			announce('Add some notes before saving to your cloud account.');
 			return;
 		}
-		const title = prompt('Name this cloud project:', 'My Swara Melody')?.trim();
+		const title = prompt(project ? 'Update cloud project:' : 'Name this cloud project:', project?.title ?? 'My Swara Melody')?.trim();
 		if (!title) return;
+		cloudBusy = true;
 		try {
 			const res = await fetch(`${base}/api/projects`, {
 				method: 'POST',
 				credentials: 'same-origin',
 				headers: { 'Content-Type': 'application/json' },
 				body: JSON.stringify({
+					id: project?.id,
 					title,
 					notes: notes.trim(),
 					instrument: instrumentId,
@@ -564,15 +648,25 @@
 				announce(data.error ?? 'Could not save project to cloud.');
 				return;
 			}
+			if (!data.id) throw new Error('Missing project ID');
+			if (revision === projectRevision) {
+				project = {id: data.id, title};
+				const url = new URL(location.href);
+				url.hash = '';
+				url.searchParams.set('project', data.id);
+				replaceState(url, page.state);
+			}
 			announce(`Saved "${title}" to your cloud account. View it anytime on your Profile page.`);
 		} catch {
 			announce('Network error while saving to cloud.');
+		} finally {
+			cloudBusy = false;
 		}
 	}
 
 	function loadLocal() {
 		try {
-			const raw = localStorage.getItem('swara-saved-score');
+			const raw = localStorage.getItem(localKey());
 			if (!raw) {
 				announce('No saved composition found.');
 				return;
@@ -586,6 +680,7 @@
 			};
 			stopPlayback();
 			if (typeof data.notes !== 'string' || data.notes.length > 100_000) throw new Error('Invalid saved notes.');
+			detachProject();
 			notes = data.notes;
 			bpm = typeof data.bpm === 'number' && Number.isFinite(data.bpm) ? Math.max(40, Math.min(240, data.bpm)) : 110;
 			transpose = typeof data.transpose === 'number' && Number.isFinite(data.transpose) ? Math.max(-12, Math.min(12, Math.round(data.transpose))) : 0;
@@ -642,14 +737,18 @@
 					if (location.hash.length > 600_000) throw new Error('Shared score too large.');
 					const raw = decodeURIComponent(escape(atob(location.hash.slice(7))));
 					const data = JSON.parse(raw) as { n?: string; b?: number; i?: string; t?: number; r?: number };
-					if (typeof data.n === 'string' && data.n.length <= 100_000) notes = data.n;
-					if (typeof data.b === 'number') bpm = Math.max(40, Math.min(240, data.b));
-					if (typeof data.t === 'number') transpose = Math.max(-12, Math.min(12, data.t));
+					if (typeof data.n !== 'string' || data.n.length > 100_000) throw new Error('Invalid score.');
+					notes = data.n;
+					if (typeof data.b === 'number') bpm = Math.max(40, Math.min(240, Math.round(data.b)));
+					if (typeof data.t === 'number') transpose = Math.max(-12, Math.min(12, Math.round(data.t)));
 					if (typeof data.r === 'number' && Number.isFinite(data.r)) sargamRootMidi = Math.max(21, Math.min(108, Math.round(data.r)));
 					if (typeof data.i === 'string' && Object.prototype.hasOwnProperty.call(INSTRUMENT_CATALOG, data.i)) instrumentId = data.i;
 				} catch {
-					// ignore malformed hash
+					loadError = 'This shared score is invalid or too large. Ask for a new link.';
 				}
+			} else {
+				const id = new URL(location.href).searchParams.get('project');
+				if (id) untrack(() => void openProject(id));
 			}
 			hydrated = true;
 		}
@@ -700,6 +799,9 @@
 		};
 		window.addEventListener('keydown', onKeydown);
 		return () => {
+			projectRevision++;
+			scoreRevision++;
+			importRequest++;
 			themeObserver.disconnect();
 			window.removeEventListener('keydown', onKeydown);
 			if (timerId) clearInterval(timerId);
@@ -720,6 +822,8 @@
 <div class="sr-only" aria-live="polite" aria-atomic="true">{announcement}</div>
 
 <main class="studio-shell">
+	{#if loadError}<p role="alert">{loadError}</p>{/if}
+	{#if cloudBusy}<p role="status">Syncing cloud project…</p>{/if}
 	<!-- Always-visible compact Transport + Quick Instrument Bar -->
 	<section class="transport-bar" aria-label="Studio playback bar">
 		<div class="tb-left">
@@ -736,7 +840,7 @@
 				</button>
 				<button type="button" class="btn" onclick={stopPlayback}>Stop</button>
 				{#if processedReady}
-				<button type="button" class="btn btn-secondary" onclick={exportMidi}>MIDI ({processedMidiBytes}B)</button>
+				<button type="button" class="btn btn-secondary" onclick={exportMidi}>{processedMidiBlob ? `MIDI (${processedMidiBytes}B)` : 'Download MIDI'}</button>
 				<button type="button" class="btn btn-secondary" onclick={openShareDialog}>Share</button>
 			{/if}
 
@@ -750,7 +854,7 @@
 				<span class="sr-only">Active Instrument</span>
 				<select
 					bind:value={instrumentId}
-					onchange={() => void selectInstrument(instrumentId)}
+					onchange={(e) => void selectInstrument(e.currentTarget.value)}
 				>
 					{#each Object.entries(INSTRUMENT_CATALOG) as [id, meta] (id)}
 						<option value={id}>{meta.label}</option>
@@ -818,7 +922,7 @@
 						<span class="sr-only">Demo melody</span>
 						<select
 							bind:value={selectedDemo}
-							onchange={() => loadDemo(selectedDemo)}
+							onchange={(e) => loadDemo(e.currentTarget.value)}
 						>
 							{#each DEMO_ITEMS as d (d.id)}
 								<option value={d.id}>{d.label}</option>
@@ -848,8 +952,15 @@
 				</div>
 
 				<label for="note-input" class="sr-only">Musical notes editor</label>
-				<textarea id="note-input" rows="7" spellcheck="false" bind:value={notes}></textarea>
+				<textarea id="note-input" rows="7" spellcheck="false" bind:value={notes} oninput={() => { scoreRevision++; importRequest++; }} onpaste={(e) => {
+					const match = e.clipboardData?.getData('text/plain').match(/^\/\/ Drum Pattern \((\d+) BPM\)/);
+					if (match) {
+						bpm = Math.max(40, Math.min(240, Number(match[1])));
+						void selectInstrument('drum-kit');
+					}
+				}}></textarea>
 
+				<p class="parse-summary">Imported notation uses @ for a beat position and ! for the next note’s velocity.</p>
 				<div class="status-row">
 					<p class="parse-summary">
 						{parsed.events.length} events • {parsed.totalBeats.toFixed(1)} beats
@@ -1016,7 +1127,7 @@
 					<button type="button" class="btn btn-secondary" onclick={() => void exportWav()}>Export WAV (.wav)</button>
 					<button type="button" class="btn btn-secondary" onclick={exportTxt}>Export Notes (.txt)</button>
 					<button type="button" class="btn btn-secondary" onclick={openShareDialog}>Share Link</button>
-					<button type="button" class="btn btn-primary" onclick={() => void saveToCloud()}>Save to Cloud</button>
+					<button type="button" class="btn btn-primary" disabled={cloudBusy} onclick={() => void saveToCloud()}>{project ? "Update Cloud Project" : "Save to Cloud"}</button>
 					<button type="button" class="btn btn-secondary" onclick={saveLocal}>Save Locally</button>
 					<button type="button" class="btn btn-ghost" onclick={loadLocal}>Load Saved</button>
 				</div>
@@ -1080,7 +1191,7 @@
 		<li><kbd>Ctrl</kbd> + <kbd>Enter</kbd> — Play / Pause from anywhere</li>
 		<li><kbd>Escape</kbd> — Stop playback</li>
 		<li><kbd>Alt</kbd> + <kbd>↑</kbd> / <kbd>↓</kbd> — Transpose +1 / −1 semitone</li>
-		<li><kbd>Alt</kbd> + <kbd>←</kbd> / <kbd>→</kbd> — Decrease / Increase BPM by 5</li>
+		<li><kbd>Alt</kbd> + <kbd>Shift</kbd> + <kbd>←</kbd> / <kbd>→</kbd> — Decrease / Increase BPM by 5</li>
 		<li><kbd>Alt</kbd> + <kbd>1</kbd>–<kbd>8</kbd> — Switch instrument instantly</li>
 		<li><kbd>Tab</kbd> on Piano Keys — Move chromatically (C3, C#3, D3…)</li>
 	</ul>

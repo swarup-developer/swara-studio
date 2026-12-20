@@ -54,17 +54,24 @@ export function loadGoogleIdentity(timeoutMs = 12_000): Promise<GoogleIdentity> 
 export function waitForGoogleButton(slot: HTMLElement, signal: AbortSignal, timeoutMs = 10_000): Promise<void> {
 	return new Promise((resolve, reject) => {
 		const rendered = () => {
-			const iframe = slot.querySelector<HTMLIFrameElement>('iframe');
-			if (iframe && iframe.src.includes('accounts.google.com/gsi')) return true;
-			const btn = slot.querySelector<HTMLElement>('button, [role="button"]');
-			if (btn) {
-				const rect = btn.getBoundingClientRect();
-				return rect.width > 0 && rect.height > 0;
-			}
-			return false;
+			const frame = slot.querySelector<HTMLIFrameElement>('iframe');
+			const button = slot.querySelector<HTMLElement>('button, [role="button"]');
+			const visible = (element: HTMLElement | null) => {
+				if (!element || !element.isConnected) return false;
+				const rect = element.getBoundingClientRect();
+				if (rect.width < 1 || rect.height < 1) return false;
+				for (let node: HTMLElement | null = element; node; node = node.parentElement) {
+					const style = getComputedStyle(node);
+					if (style.visibility !== 'visible' || Number(style.opacity) === 0 || node.hidden) return false;
+				}
+				return true;
+			};
+			return Boolean(frame?.src.startsWith('https://accounts.google.com/gsi/') && visible(frame)) ||
+				visible(button);
 		};
 		const cleanup = () => {
 			observer.disconnect();
+			window.clearInterval(poll);
 			window.clearTimeout(timer);
 			signal.removeEventListener('abort', abort);
 		};
@@ -72,12 +79,14 @@ export function waitForGoogleButton(slot: HTMLElement, signal: AbortSignal, time
 			cleanup();
 			reject(new Error('Google sign-in cancelled.'));
 		};
-		const observer = new MutationObserver(() => {
+		const check = () => {
 			if (rendered()) {
 				cleanup();
 				resolve();
 			}
-		});
+		};
+		const observer = new MutationObserver(check);
+		const poll = window.setInterval(check, 150);
 		const timer = window.setTimeout(() => {
 			cleanup();
 			reject(new Error('Google did not display the sign-in button.'));
@@ -85,6 +94,6 @@ export function waitForGoogleButton(slot: HTMLElement, signal: AbortSignal, time
 		if (signal.aborted) { abort(); return; }
 		if (rendered()) { cleanup(); resolve(); return; }
 		signal.addEventListener('abort', abort, { once: true });
-		observer.observe(slot, { childList: true, subtree: true });
+		observer.observe(slot, { childList: true, subtree: true, attributes: true });
 	});
 }

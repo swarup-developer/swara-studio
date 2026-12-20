@@ -128,18 +128,18 @@
 		Authorization: `Bearer ${token}`
 	});
 
-	async function loadAll() {
+	async function loadAll(includeSettings = false) {
 		const [sRes, bRes, hRes, stRes] = await Promise.all([
 			fetch(`${base}/api/admin/stats`, { headers: authHeaders() }),
 			fetch(`${base}/api/blog`, { headers: authHeaders() }),
 			fetch(`${base}/api/help`, { headers: authHeaders() }),
-			fetch(`${base}/api/site-settings`)
+			includeSettings ? fetch(`${base}/api/site-settings`) : null
 		]);
 		if (sRes.status === 401) { await logout(); loginError = "Session expired. Please sign in again."; return; }
 		if (sRes.ok) stats = (await sRes.json()) as Stats;
 		if (bRes.ok) blogPosts = (await bRes.json()) as BlogPost[];
 		if (hRes.ok) articles = (await hRes.json()) as HelpArticle[];
-		if (stRes.ok) {
+		if (stRes?.ok) {
 			const map = (await stRes.json()) as Record<string, string>;
 			setBanner = map.site_banner ?? '';
 			setMode = savedMode = map.site_mode ?? 'online';
@@ -190,7 +190,7 @@
 			sessionStorage.setItem('swara-admin-display', signedInDisplay);
 			sessionStorage.setItem('swara-admin-role', signedInRole);
 			loginPass = '';
-			await loadAll();
+			await loadAll(true);
 		} catch {
 			loginError = 'Could not reach the server.';
 		}
@@ -373,7 +373,7 @@
 			signedInRole = sessionStorage.getItem('swara-admin-role') ?? 'reader';
 			author = signedInDisplay;
 			bAuthor = signedInDisplay;
-			void loadAll().catch(() => { loginError = "Could not load admin data. Please refresh."; });
+			void loadAll(true).catch(() => { loginError = "Could not load admin data. Please refresh."; });
 		}
 	});
 </script>
