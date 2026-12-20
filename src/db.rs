@@ -180,6 +180,48 @@ pub fn delete_user_sessions(conn: &Connection, username: &str) -> Result<()> {
     Ok(())
 }
 
+pub fn get_user_profile(
+    conn: &Connection,
+    username: &str,
+) -> Result<Option<(String, String, String, bool, i64)>> {
+    conn.query_row(
+        "SELECT username, display_name, role, (password_hash IS NOT NULL), created_at
+         FROM users WHERE username = ?1",
+        params![username],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, i64>(3)? != 0, r.get(4)?)),
+    )
+    .optional()
+}
+
+pub fn update_user_display_name(
+    conn: &Connection,
+    username: &str,
+    display_name: &str,
+) -> Result<()> {
+    conn.execute(
+        "UPDATE users SET display_name = ?1 WHERE username = ?2",
+        params![display_name, username],
+    )?;
+    conn.execute(
+        "UPDATE sessions SET display_name = ?1 WHERE username = ?2",
+        params![display_name, username],
+    )?;
+    Ok(())
+}
+
+pub fn update_user_password(
+    conn: &Connection,
+    username: &str,
+    new_password: &str,
+) -> Result<()> {
+    let hash = hash_password(new_password);
+    conn.execute(
+        "UPDATE users SET password_hash = ?1, setup_used = 1, setup_token = NULL WHERE username = ?2",
+        params![hash, username],
+    )?;
+    Ok(())
+}
+
 pub fn init_db(db_path: &str, now_unix: i64) -> Result<(Connection, Option<String>)> {
     if let Some(parent) = Path::new(db_path).parent() {
         let _ = std::fs::create_dir_all(parent);

@@ -663,10 +663,142 @@ async fn auth_me(
     headers: HeaderMap,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
     let user = require_user(&state, &headers)?;
+    let profile = {
+        let conn = state.db.lock().map_err(|_| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": "Database lock failed." })),
+            )
+        })?;
+        db::get_user_profile(&conn, &user.username).ok().flatten()
+    };
+    if let Some((username, display_name, role, has_password, created_at)) = profile {
+        return Ok(Json(serde_json::json!({
+            "username": username,
+            "display_name": display_name,
+            "role": role,
+            "has_password": has_password,
+            "created_at": created_at
+        })));
+    }
     Ok(Json(serde_json::json!({
         "username": user.username,
         "display_name": user.display_name,
-        "role": user.role
+        "role": user.role,
+        "has_password": true,
+        "created_at": 0
+    })))
+}
+
+#[derive(Deserialize)]
+struct ProfileUpdateRequest {
+    display_name: String,
+}
+
+#[derive(Deserialize)]
+struct PasswordChangeRequest {
+    #[serde(default)]
+    current_password: String,
+    new_password: String,
+}
+
+async fn auth_update_profile(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<ProfileUpdateRequest>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    let user = require_user(&state, &headers)?;
+    let display = req.display_name.trim().to_string();
+    if display.len() < 2 || display.len() > 80 {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "Display name must be between 2 and 80 characters." })),
+        ));
+    }
+    {
+        let conn = state.db.lock().map_err(|_| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": "Database lock failed." })),
+            )
+        })?;
+        db::update_user_display_name(&conn, &user.username, &display).map_err(|_| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": "Failed to update profile." })),
+            )
+        })?;
+    }
+    if let Ok(mut sessions) = state.sessions.lock() {
+        for s in sessions.values_mut() {
+            if s.username == user.username {
+                s.display_name = display.clone();
+            }
+        }
+    }
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "display_name": display
+    })))
+}
+
+async fn auth_change_password(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<PasswordChangeRequest>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    check_rate_limit(&state, &headers, "pwd_change", 10)?;
+    let user = require_user(&state, &headers)?;
+    if req.new_password.len() < 8 || req.new_password.len() > 200 {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "New password must be at least 8 characters long." })),
+        ));
+    }
+    let current_tok = extract_bearer(&headers);
+    {
+        let conn = state.db.lock().map_err(|_| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": "Database lock failed." })),
+            )
+        })?;
+        let existing_hash: Option<String> = conn
+            .query_row(
+                "SELECT password_hash FROM users WHERE username = ?1",
+                rusqlite::params![user.username],
+                |r| r.get(0),
+            )
+            .ok()
+            .flatten();
+        if let Some(hash) = existing_hash {
+            if !db::verify_password(&req.current_password, &hash) {
+                return Err((
+                    StatusCode::UNAUTHORIZED,
+                    Json(serde_json::json!({ "error": "Current password is incorrect." })),
+                ));
+            }
+        }
+        db::update_user_password(&conn, &user.username, &req.new_password).map_err(|_| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": "Failed to update password." })),
+            )
+        })?;
+        // Revoke other sessions while preserving the current one
+        if let Some(ref tok) = current_tok {
+            let _ = conn.execute(
+                "DELETE FROM sessions WHERE username = ?1 AND token != ?2",
+                rusqlite::params![user.username, tok],
+            );
+        }
+    }
+    if let (Ok(mut sessions), Some(tok)) = (state.sessions.lock(), current_tok) {
+        sessions.retain(|k, s| s.username != user.username || k == &tok);
+    }
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "message": "Password updated successfully."
     })))
 }
 
@@ -2063,6 +2195,8 @@ async fn main() {
         .route("/api/auth/register", post(auth_register))
         .route("/api/auth/logout", post(admin_logout))
         .route("/api/auth/me", get(auth_me))
+        .route("/api/auth/profile", post(auth_update_profile))
+        .route("/api/auth/password", post(auth_change_password))
         .route("/api/auth/providers", get(auth_providers))
         .route("/api/auth/google", post(auth_google))
         .route("/api/admin/login", post(admin_login))

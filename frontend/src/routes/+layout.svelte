@@ -12,6 +12,8 @@
 	let scale = $state<'100' | '125' | '150'>('100');
 	let menuOpen = $state(false);
 	let menuWrap: HTMLElement | undefined = $state();
+	let profileMenuOpen = $state(false);
+	let profileMenuWrap: HTMLElement | undefined = $state();
 	let siteBanner = $state('');
 	let siteTagline = $state('Play, Learn, Create');
 	let siteMode = $state('online');
@@ -83,6 +85,7 @@
 	const menuItems = $derived([
 		{ href: `${base}/`, label: 'Home' },
 		{ href: `${base}/studio/`, label: 'Live Studio' },
+		{ href: `${base}/profile/`, label: 'My Profile' },
 		{ href: `${base}/downloads/`, label: 'Download Center' },
 		{ href: `${base}/settings/`, label: 'Settings' },
 		{ href: `${base}/blog/`, label: 'Blog & Updates' },
@@ -148,9 +151,15 @@
 			if (menuOpen && menuWrap && !menuWrap.contains(e.target as Node)) {
 				menuOpen = false;
 			}
+			if (profileMenuOpen && profileMenuWrap && !profileMenuWrap.contains(e.target as Node)) {
+				profileMenuOpen = false;
+			}
 		};
 		const onKey = (e: KeyboardEvent) => {
-			if (e.key === 'Escape' && menuOpen) menuOpen = false;
+			if (e.key === 'Escape') {
+				if (menuOpen) menuOpen = false;
+				if (profileMenuOpen) profileMenuOpen = false;
+			}
 		};
 		window.addEventListener('beforeinstallprompt', onBeforeInstall);
 		document.addEventListener('click', onDocClick);
@@ -201,6 +210,42 @@
 				</button>
 			{/if}
 			<a class="btn btn-primary studio-cta" href={`${base}/studio/`}>Open Studio</a>
+
+			{#if currentUser}
+				<div class="menu-wrap" bind:this={profileMenuWrap}>
+					<button
+						type="button"
+						class="btn profile-btn"
+						aria-expanded={profileMenuOpen}
+						aria-controls="profile-submenu"
+						aria-label={`Profile menu for ${currentUser.display_name}`}
+						onclick={() => { profileMenuOpen = !profileMenuOpen; menuOpen = false; }}
+					>
+						<span class="profile-avatar" aria-hidden="true">{(currentUser.display_name || 'U').trim().charAt(0).toUpperCase()}</span>
+						<span class="profile-label">Profile</span>
+					</button>
+
+					{#if profileMenuOpen}
+						<nav id="profile-submenu" class="menu-dropdown profile-dropdown" aria-label="Profile submenu">
+							<div class="profile-summary">
+								<strong>{currentUser.display_name}</strong>
+								<small>{currentUser.username}</small>
+							</div>
+							<ul>
+								<li><a href={`${base}/profile/`} onclick={() => (profileMenuOpen = false)}>My Profile &amp; Password</a></li>
+								<li><a href={`${base}/downloads/`} onclick={() => (profileMenuOpen = false)}>Download Center</a></li>
+								<li><a href={`${base}/settings/`} onclick={() => (profileMenuOpen = false)}>Settings &amp; Storage</a></li>
+								{#if currentUser.role === 'owner' || currentUser.role === 'writer' || currentUser.role === 'reader'}
+									<li><a href={`${base}/admin/`} onclick={() => (profileMenuOpen = false)}>Admin Console</a></li>
+								{/if}
+							</ul>
+							<button type="button" class="btn signout-btn" onclick={() => { profileMenuOpen = false; void handleSignOut(); }}>
+								Sign Out
+							</button>
+						</nav>
+					{/if}
+				</div>
+			{/if}
 
 			<div class="menu-wrap" bind:this={menuWrap}>
 				<button
@@ -599,5 +644,34 @@
 		width: 100%;
 		justify-content: center;
 		margin-top: 0.35rem;
+	}
+	.profile-btn {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.45rem;
+	}
+	.profile-avatar {
+		width: 22px;
+		height: 22px;
+		border-radius: 50%;
+		background: var(--accent);
+		color: #000;
+		font-weight: 800;
+		font-size: 0.78rem;
+		display: inline-grid;
+		place-items: center;
+	}
+	.profile-summary {
+		padding: 0.5rem 0.65rem 0.65rem;
+		border-bottom: 1px solid var(--border);
+		margin-bottom: 0.35rem;
+		display: flex;
+		flex-direction: column;
+		gap: 0.1rem;
+	}
+	.profile-summary small {
+		color: var(--text-muted);
+		font-size: 0.78rem;
+		word-break: break-all;
 	}
 </style>

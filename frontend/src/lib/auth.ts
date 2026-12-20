@@ -7,6 +7,8 @@ export interface AuthUser {
 	display_name: string;
 	role: string;
 	auth_provider?: string;
+	has_password?: boolean;
+	created_at?: number;
 }
 
 export function getStoredToken(): string | null {
