@@ -65,7 +65,7 @@
 
 	$effect(() => {
 		if (authRequired && typeof location !== 'undefined') {
-			const next = encodeURIComponent(page.url.pathname + page.url.search);
+			const next = encodeURIComponent(page.url.pathname + page.url.search + page.url.hash);
 			void goto(`${base}/login/?next=${next}`, { replaceState: true });
 		}
 	});

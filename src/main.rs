@@ -2026,10 +2026,31 @@ async fn save_project(
 ) -> Result<(StatusCode, Json<db::ProjectRow>), (StatusCode, Json<serde_json::Value>)> {
     let user = require_user(&state, &headers)?;
     let title = req.title.trim();
-    if title.is_empty() || title.len() > 120 || req.notes.len() > 50_000 {
+    let notes = req.notes.trim();
+    let instrument = req.instrument.trim();
+    let valid_instruments = [
+        "splendid-grand",
+        "electric-piano",
+        "rhodes-ep",
+        "acoustic-grand",
+        "guitar-nylon",
+        "guitar-steel",
+        "concert-flute",
+        "pan-flute",
+        "strings",
+        "sitar",
+        "drum-kit",
+    ];
+    if title.is_empty() || title.len() > 120 || notes.is_empty() || req.notes.len() > 50_000 {
         return Err((
             StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": "Provide a project title (1-120 chars) and valid notes." })),
+            Json(serde_json::json!({ "error": "Provide a project title (1-120 chars) and non-empty notes." })),
+        ));
+    }
+    if !valid_instruments.contains(&instrument) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "Unsupported instrument selected." })),
         ));
     }
     let conn = state.db.lock().map_err(|_| {
@@ -2040,9 +2061,9 @@ async fn save_project(
         &user.username,
         req.id.as_deref(),
         title,
-        &req.notes,
-        req.instrument.trim(),
-        req.bpm.clamp(30, 300),
+        notes,
+        instrument,
+        req.bpm.clamp(40, 240),
         req.sargam_root.clamp(24, 96),
         unix_now(),
     )
@@ -2196,11 +2217,8 @@ async fn main() {
     let (conn, owner_token) =
         db::init_db(&db_path, unix_now()).expect("Failed to initialize SQLite database");
 
-    if let Some(tok) = owner_token {
-        println!("OWNER_SETUP_TOKEN={tok}");
-        println!(
-            "OWNER_SETUP_URL=https://studio.swarupbaral.in/help/setup/#token={tok}"
-        );
+    if owner_token.is_some() {
+        println!("Owner setup is pending. Retrieve the one-time setup token securely from the database.");
     }
 
     let state = AppState {

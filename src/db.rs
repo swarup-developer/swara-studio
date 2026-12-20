@@ -303,7 +303,8 @@ pub fn init_db(db_path: &str, now_unix: i64) -> Result<(Connection, Option<Strin
             bpm INTEGER NOT NULL,
             sargam_root INTEGER NOT NULL,
             updated_at INTEGER NOT NULL,
-            created_at INTEGER NOT NULL
+            created_at INTEGER NOT NULL,
+            FOREIGN KEY (owner_username) REFERENCES users(username) ON DELETE CASCADE
         );
 
         CREATE INDEX IF NOT EXISTS idx_projects_owner ON projects(owner_username, updated_at DESC);
@@ -650,6 +651,7 @@ pub fn delete_user(conn: &Connection, username: &str) -> Result<usize> {
     }
     let tx = conn.unchecked_transaction()?;
     let deleted = tx.execute("DELETE FROM users WHERE username = ?1", params![username])?;
+    tx.execute("DELETE FROM projects WHERE owner_username = ?1", params![username])?;
     delete_user_sessions(&tx, username)?;
     tx.commit()?;
     Ok(deleted)

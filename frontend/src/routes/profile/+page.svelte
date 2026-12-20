@@ -22,31 +22,47 @@
 		updated_at: number;
 	}
 	let projects = $state<CloudProject[]>([]);
+	let projectsError = $state('');
 
 	async function loadProjects() {
 		const token = getStoredToken();
 		if (!token) return;
+		projectsError = '';
 		try {
 			const res = await fetch(`${base}/api/projects`, {
 				headers: { Authorization: `Bearer ${token}` },
 				cache: 'no-store'
 			});
-			if (res.ok) projects = (await res.json()) as CloudProject[];
+			if (!res.ok) {
+				projectsError = 'Could not load your saved cloud projects. Please retry.';
+				return;
+			}
+			projects = (await res.json()) as CloudProject[];
 		} catch {
-			// ignore
+			projectsError = 'Network error while loading cloud projects.';
 		}
 	}
 
 	async function deleteProject(id: string) {
+		const target = projects.find((p) => p.id === id);
+		if (!confirm(`Delete "${target?.title ?? 'this project'}" permanently?`)) return;
 		const token = getStoredToken();
 		if (!token) return;
-		const res = await fetch(`${base}/api/projects/${encodeURIComponent(id)}`, {
-			method: 'DELETE',
-			headers: { Authorization: `Bearer ${token}` }
-		});
-		if (res.ok) {
+		errorText = '';
+		try {
+			const res = await fetch(`${base}/api/projects/${encodeURIComponent(id)}`, {
+				method: 'DELETE',
+				headers: { Authorization: `Bearer ${token}` }
+			});
+			if (!res.ok) {
+				const d = await res.json().catch(() => ({}));
+				errorText = d.error ?? 'Failed to delete project.';
+				return;
+			}
 			projects = projects.filter((p) => p.id !== id);
 			statusText = 'Project deleted.';
+		} catch {
+			errorText = 'Network error while deleting project.';
 		}
 	}
 
@@ -233,7 +249,10 @@
 
 		<section class="panel" aria-labelledby="projects-heading">
 			<h2 id="projects-heading">Saved Cloud Projects ({projects.length})</h2>
-			{#if projects.length === 0}
+			{#if projectsError}
+				<p class="msg err" role="alert">{projectsError}</p>
+				<button type="button" class="btn" onclick={() => void loadProjects()}>Retry</button>
+			{:else if projects.length === 0}
 				<p class="muted">No saved cloud projects yet. Open Live Studio to compose and save your melodies to your account.</p>
 			{:else}
 				<ul class="quick-links" style="list-style:none;padding:0;margin:0;flex-direction:column;">

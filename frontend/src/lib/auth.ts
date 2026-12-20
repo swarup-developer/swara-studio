@@ -38,7 +38,8 @@ export async function fetchCurrentUser(): Promise<AuthUser | null> {
 	try {
 		const res = await fetch(`${base}/api/auth/me`, {
 			headers: { Authorization: `Bearer ${token}` },
-			cache: 'no-store'
+			cache: 'no-store',
+			signal: AbortSignal.timeout(8000)
 		});
 		if (!res.ok) {
 			if (res.status === 401 && getStoredToken() === token) clearStoredToken();
