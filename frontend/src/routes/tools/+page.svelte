@@ -12,11 +12,35 @@
 		},
 		{
 			id: 'lyrics',
-			badge: 'New • Live API',
+			badge: 'Live API',
 			title: 'Lyrics Finder',
-			desc: 'Search plain and time-synced (LRC) lyrics for Indian and international songs via LRCLIB. Copy lyrics or download clean .txt / .lrc files instantly.',
+			desc: 'Search plain and time-synced (LRC) lyrics with autocomplete, line filtering, copy, and .txt / .lrc downloads via LRCLIB.',
 			href: `${base}/tools/lyrics/`,
 			cta: 'Open Lyrics Finder'
+		},
+		{
+			id: 'tuner',
+			badge: 'New • Mic',
+			title: 'Chromatic Pitch Tuner',
+			desc: 'Real-time microphone tuner showing Western notes, Indian Sargam swaras, frequency (Hz), and cents accuracy with A4 calibration.',
+			href: `${base}/tools/tuner/`,
+			cta: 'Open Tuner'
+		},
+		{
+			id: 'beats',
+			badge: 'New • Studio',
+			title: 'Beat & Drum Pattern Maker',
+			desc: '16-step percussion sequencer with Kick, Snare, Clap, Hi-Hats, Tom, preset grooves, and one-click copy into Live Studio.',
+			href: `${base}/tools/beats/`,
+			cta: 'Open Beat Maker'
+		},
+		{
+			id: 'midi-extractor',
+			badge: 'New • Utility',
+			title: 'MIDI-to-Notes Extractor',
+			desc: 'Drop any .mid file to extract clean Western and Indian Sargam notation locally — copy, download .txt, or open straight in Studio.',
+			href: `${base}/tools/midi-extractor/`,
+			cta: 'Open MIDI Extractor'
 		}
 	];
 
@@ -30,16 +54,8 @@
 			desc: 'Look up major, minor, 7th chords, and Indian raag scales with instant piano preview.'
 		},
 		{
-			title: 'BPM Tapper & Metronome',
-			desc: 'Tap tempo with keyboard or mouse and run a rock-solid accessible click track.'
-		},
-		{
-			title: 'Ear Training Quiz',
-			desc: 'Practice identifying intervals, chords, and swaras with screen-reader-friendly feedback.'
-		},
-		{
-			title: 'Synced Karaoke Player',
-			desc: 'Pair .lrc timestamps with your practice track for line-by-line highlighted lyrics.'
+			title: 'Tanpura / Shruti Drone',
+			desc: 'Continuous acoustic Sa-Pa / Sa-Ma drone for vocal and Indian classical practice.'
 		},
 		{
 			title: 'Audio Format & Trim Tool',

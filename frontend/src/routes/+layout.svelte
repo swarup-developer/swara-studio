@@ -39,6 +39,9 @@
 	const isProtectedAppPage = $derived(
 		page.url.pathname.startsWith(`${base}/studio`) ||
 			page.url.pathname.startsWith(`${base}/tools/lyrics`) ||
+			page.url.pathname.startsWith(`${base}/tools/tuner`) ||
+			page.url.pathname.startsWith(`${base}/tools/beats`) ||
+			page.url.pathname.startsWith(`${base}/tools/midi-extractor`) ||
 			page.url.pathname.startsWith(`${base}/downloads`) ||
 			page.url.pathname.startsWith(`${base}/settings`) ||
 			page.url.pathname.startsWith(`${base}/profile`)
