@@ -38,6 +38,7 @@
 	let statusText = $state('');
 	let errorText = $state('');
 	let busy = $state(false);
+	let notesReqId = 0;
 
 	const filtered = $derived(
 		leads.filter((l) => {
@@ -67,6 +68,7 @@
 	}
 
 	async function selectLead(l: Lead) {
+		const reqId = ++notesReqId;
 		selected = l;
 		replySubject = l.subject.startsWith('Re:') ? l.subject : `Re: ${l.subject}`;
 		replyBody = '';
@@ -78,9 +80,10 @@
 				`${base}/api/admin/crm/notes/${encodeURIComponent(l.target_type)}/${encodeURIComponent(l.target_id)}`,
 				{ headers: { Authorization: `Bearer ${token}` } }
 			);
+			if (reqId !== notesReqId) return;
 			notes = res.ok ? ((await res.json()) as Note[]) : [];
 		} catch {
-			notes = [];
+			if (reqId === notesReqId) notes = [];
 		}
 	}
 
@@ -110,6 +113,8 @@
 			newNote = '';
 			statusText = 'CRM note saved.';
 			await loadLeads();
+		} catch {
+			errorText = 'Network error while saving CRM note.';
 		} finally {
 			busy = false;
 		}
@@ -147,6 +152,8 @@
 				errorText = `Reply logged, but SMTP delivery failed: ${d.error_detail ?? 'check server mail config'}`;
 			}
 			await loadLeads();
+		} catch {
+			errorText = 'Network error while saving CRM note.';
 		} finally {
 			busy = false;
 		}

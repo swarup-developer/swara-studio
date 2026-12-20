@@ -21,8 +21,15 @@
 		setStoredToken(token);
 		const params = new URLSearchParams(location.search);
 		const next = params.get('next');
+		let pendingHash = '';
+		try {
+			pendingHash = sessionStorage.getItem('swara-pending-hash') ?? '';
+			sessionStorage.removeItem('swara-pending-hash');
+		} catch {
+			// ignore
+		}
 		const safeNext = next && next.startsWith('/') && !next.startsWith('//') && !/[\\\u0000-\u0020\u007f]/.test(next) && new URL(next, location.origin).origin === location.origin ? next : `${base}/`;
-		await goto(safeNext, { replaceState: true });
+		await goto(`${safeNext}${safeNext.includes('#') ? '' : pendingHash}`, { replaceState: true });
 	}
 
 	async function submitForm(e: SubmitEvent) {

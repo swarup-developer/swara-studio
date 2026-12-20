@@ -75,18 +75,21 @@ export async function fetchCurrentUser(): Promise<AuthUser | null> {
 	return (await fetchAuthStatus()).user;
 }
 
-export async function logoutCurrentUser(): Promise<void> {
+export async function logoutCurrentUser(): Promise<boolean> {
 	const legacyToken = getStoredToken();
 	const headers: Record<string, string> = {};
 	if (legacyToken) headers.Authorization = `Bearer ${legacyToken}`;
 	try {
-		await fetch(`${base}/api/auth/logout`, {
+		const res = await fetch(`${base}/api/auth/logout`, {
 			method: 'POST',
 			headers,
-			credentials: 'same-origin'
+			credentials: 'same-origin',
+			signal: AbortSignal.timeout(8000)
 		});
+		if (!res.ok) return false;
+		clearStoredToken();
+		return true;
 	} catch {
-		// ignore network errors on logout
+		return false;
 	}
-	clearStoredToken();
 }

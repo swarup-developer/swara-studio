@@ -2086,7 +2086,7 @@ async fn save_project(
         "sitar",
         "drum-kit",
     ];
-    if title.is_empty() || title.len() > 120 || notes.is_empty() || req.notes.len() > 50_000 {
+    if title.is_empty() || title.chars().count() > 120 || notes.is_empty() || req.notes.len() > 50_000 {
         return Err((
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({ "error": "Provide a project title (1-120 chars) and non-empty notes." })),
@@ -2146,6 +2146,7 @@ async fn site_availability(
     let path = req.uri().path();
     let is_public_page = !path.starts_with("/api/")
         && !path.starts_with("/admin")
+        && !path.starts_with("/login")
         && !path.starts_with("/help/setup")
         && req
             .headers()
@@ -2237,7 +2238,7 @@ async fn security_headers(
     );
     h.insert(
         header::HeaderName::from_static("permissions-policy"),
-        HeaderValue::from_static("camera=(), geolocation=(), microphone=()"),
+        HeaderValue::from_static("camera=(), geolocation=(), microphone=(self)"),
     );
     res
 }

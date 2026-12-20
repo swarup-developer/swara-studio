@@ -63,14 +63,26 @@
 
 	async function handleSignOut() {
 		menuOpen = false;
-		await logoutCurrentUser();
+		profileMenuOpen = false;
+		const ok = await logoutCurrentUser();
+		if (!ok) {
+			alert('Could not sign out cleanly. Please check your connection and try again.');
+			return;
+		}
 		currentUser = null;
 		await goto(`${base}/login/`, { replaceState: true });
 	}
 
 	$effect(() => {
 		if (authRequired && typeof location !== 'undefined') {
-			const next = encodeURIComponent(page.url.pathname + page.url.search + page.url.hash);
+			try {
+				if (page.url.hash) {
+					sessionStorage.setItem('swara-pending-hash', page.url.hash);
+				}
+			} catch {
+				// ignore storage errors
+			}
+			const next = encodeURIComponent(page.url.pathname + page.url.search);
 			void goto(`${base}/login/?next=${next}`, { replaceState: true });
 		}
 	});

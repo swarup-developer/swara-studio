@@ -23,6 +23,7 @@
 	let syncedOnly = $state(false);
 	let lyricFilter = $state('');
 	let debounceTimer: ReturnType<typeof setTimeout> | undefined;
+	let suggestReqId = 0;
 
 	const QUICK_SEARCHES = ['Tum Hi Ho', 'Kesariya', 'Coldplay Yellow', 'Blinding Lights', 'Perfect Ed Sheeran'];
 
@@ -54,6 +55,7 @@
 
 	const wordCount = $derived(
 		activeText
+			.replace(/\[\d{1,2}:\d{2}(?:\.\d{1,3})?\]/g, '')
 			.trim()
 			.split(/\s+/)
 			.filter(Boolean).length
@@ -68,17 +70,21 @@
 			return;
 		}
 		debounceTimer = setTimeout(async () => {
+			const reqId = ++suggestReqId;
 			try {
 				const res = await fetch(`https://lrclib.net/api/search?q=${encodeURIComponent(q)}`);
-				if (!res.ok) return;
+				if (!res.ok || reqId !== suggestReqId) return;
 				const data = (await res.json()) as LyricTrack[];
+				if (reqId !== suggestReqId) return;
 				suggestions = (Array.isArray(data) ? data : [])
 					.filter((t) => Boolean(t.plainLyrics || t.syncedLyrics))
 					.slice(0, 6);
 				showSuggestions = suggestions.length > 0;
 			} catch {
-				suggestions = [];
-				showSuggestions = false;
+				if (reqId === suggestReqId) {
+					suggestions = [];
+					showSuggestions = false;
+				}
 			}
 		}, 300);
 	}

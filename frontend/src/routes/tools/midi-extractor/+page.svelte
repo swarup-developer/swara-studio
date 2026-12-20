@@ -4,7 +4,8 @@
 	import { midiToWestern } from '$lib/parser';
 
 	const WESTERN_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
-	const SARGAM_NAMES = ['Sa', 're', 'Re', 'ga', 'Ga', 'Ma', 'ma', 'Pa', 'dha', 'Dha', 'ni', 'Ni'];
+	const SARGAM_NAMES = ['Sa', 're', 'Re', 'ga', 'Ga', 'Ma', 'Ma#', 'Pa', 'dha', 'Dha', 'ni', 'Ni'];
+	let fileReqId = 0;
 
 	let fileName = $state('');
 	let bpm = $state(120);
@@ -24,8 +25,8 @@
 			const rel = midi - root;
 			const name = SARGAM_NAMES[((rel % 12) + 12) % 12];
 			const octDiff = Math.floor(rel / 12);
-			if (octDiff < 0) return name + '.'.repeat(Math.min(2, Math.abs(octDiff)));
-			if (octDiff > 0) return name + "'".repeat(Math.min(2, octDiff));
+			if (octDiff < 0) return '.'.repeat(Math.abs(octDiff)) + name;
+			if (octDiff > 0) return name + "'".repeat(octDiff);
 			return name;
 		});
 	}
@@ -36,19 +37,26 @@
 		const input = e.target as HTMLInputElement;
 		const file = input.files?.[0];
 		if (!file) return;
+		const reqId = ++fileReqId;
 		errorText = '';
 		statusText = '';
 		try {
 			const buffer = await file.arrayBuffer();
+			if (reqId !== fileReqId) return;
 			const parsed = parseMidiBuffer(buffer);
 			fileName = file.name;
 			bpm = Math.round(parsed.bpm);
-			const tokens = parsed.events.map((ev) => {
+			const tokens: string[] = [];
+			let cursor = 0;
+			for (const ev of parsed.events) {
+				const gap = Number((ev.startBeat - cursor).toFixed(3));
+				if (gap > 0.01) tokens.push(`-:${gap}`);
 				const names = ev.midi.map(midiToWestern);
-				const dur = Number(Math.max(0.25, ev.durationBeats).toFixed(2));
+				const dur = Number(Math.max(0.0625, ev.durationBeats).toFixed(3));
 				const baseTok = names.length === 1 ? names[0] : `[${names.join(' ')}]`;
-				return dur === 1 ? baseTok : `${baseTok}:${dur}`;
-			});
+				tokens.push(dur === 1 ? baseTok : `${baseTok}:${dur}`);
+				cursor = ev.startBeat + ev.durationBeats;
+			}
 			westernText = tokens.join(' ');
 			noteCount = parsed.events.length;
 			statusText = `Extracted ${noteCount} note events from "${file.name}" (${bpm} BPM).`;

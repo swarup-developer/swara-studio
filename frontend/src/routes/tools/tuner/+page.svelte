@@ -5,6 +5,10 @@
 	const SARGAM_NAMES = ['Sa', 'Re(k)', 'Re', 'Ga(k)', 'Ga', 'Ma', 'Ma(t)', 'Pa', 'Dha(k)', 'Dha', 'Ni(k)', 'Ni'];
 
 	let listening = $state(false);
+	let starting = $state(false);
+	let destroyed = false;
+	let lastSpokenNote = '';
+	let spokenStatus = $state('');
 	let errorText = $state('');
 	let a4Ref = $state(440);
 	let sargamRoot = $state(0); // 0=C, 1=C#, ...
@@ -51,8 +55,15 @@
 		for (let i = d; i < size; i++) {
 			if (c[i] > maxVal) { maxVal = c[i]; maxPos = i; }
 		}
-		if (maxPos <= 0) return -1;
-		return sampleRate / maxPos;
+		if (maxPos <= 0 || maxPos >= size - 1) return -1;
+		// Parabolic interpolation for higher accuracy on treble notes
+		const x1 = c[maxPos - 1];
+		const x2 = c[maxPos];
+		const x3 = c[maxPos + 1];
+		const a = (x1 + x3 - 2 * x2) / 2;
+		const b = (x3 - x1) / 2;
+		const refinedPos = a ? maxPos - b / (2 * a) : maxPos;
+		return sampleRate / refinedPos;
 	}
 
 	function updatePitch() {
@@ -69,18 +80,37 @@
 			octave = String(Math.floor(midi / 12) - 1);
 			swara = SARGAM_NAMES[(pc - sargamRoot + 12) % 12];
 			cents = Math.max(-50, Math.min(50, Math.round((midiFloat - midi) * 100)));
+			const key = `${noteName}${octave}:${Math.abs(cents) <= 5 ? 'in' : 'out'}`;
+			if (key !== lastSpokenNote) {
+				lastSpokenNote = key;
+				spokenStatus = `${noteName}${octave} (${swara}), ${Math.abs(cents) <= 5 ? 'in tune' : `${cents > 0 ? 'sharp' : 'flat'} ${Math.abs(cents)} cents`}`;
+			}
+		} else {
+			freq = 0;
+			noteName = '—';
+			octave = '';
+			swara = '—';
+			cents = 0;
+			lastSpokenNote = '';
 		}
 		rafId = requestAnimationFrame(updatePitch);
 	}
 
 	async function startTuner() {
+		if (listening || starting) return;
 		errorText = '';
 		if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
 			errorText = 'Microphone access is not supported in this browser.';
 			return;
 		}
+		starting = true;
 		try {
-			stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false } });
+			const s = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false } });
+			if (destroyed) {
+				s.getTracks().forEach((t) => t.stop());
+				return;
+			}
+			stream = s;
 			audioCtx = new AudioContext();
 			const source = audioCtx.createMediaStreamSource(stream);
 			analyser = audioCtx.createAnalyser();
@@ -90,6 +120,8 @@
 			updatePitch();
 		} catch {
 			errorText = 'Microphone permission was denied or no microphone was found.';
+		} finally {
+			starting = false;
 		}
 	}
 
@@ -107,7 +139,10 @@
 	const gaugePercent = $derived(50 + cents);
 
 	$effect(() => {
-		return () => stopTuner();
+		return () => {
+			destroyed = true;
+			stopTuner();
+		};
 	});
 </script>
 
@@ -124,7 +159,8 @@
 
 	{#if errorText}<p class="msg err" role="alert">{errorText}</p>{/if}
 
-	<section class="tuner-card" class:in-tune={inTune} aria-live="polite">
+	<section class="tuner-card" class:in-tune={inTune}>
+		<span class="sr-only" aria-live="polite">{spokenStatus}</span>
 		<div class="note-display">
 			<span class="big-note">{noteName}<sup>{octave}</sup></span>
 			<span class="swara-pill">{swara}</span>

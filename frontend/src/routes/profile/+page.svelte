@@ -2,7 +2,7 @@
 	import { onMount } from 'svelte';
 	import { base } from '$app/paths';
 	import { goto } from '$app/navigation';
-	import { clearStoredToken, fetchAuthStatus, fetchCurrentUser, getStoredToken, logoutCurrentUser, type AuthUser } from '$lib/auth';
+	import { clearStoredToken, fetchAuthStatus, logoutCurrentUser, type AuthUser } from '$lib/auth';
 
 	let user = $state<AuthUser | null>(null);
 	let displayName = $state('');
@@ -98,7 +98,10 @@
 			});
 			const d = await res.json();
 			if (!res.ok) {
-				if (res.status === 401 && !await fetchCurrentUser()) { clearStoredToken(); await goto(`${base}/login/`); return; }
+				if (res.status === 401) {
+					const st = await fetchAuthStatus();
+					if (!st.transientError && !st.user) { clearStoredToken(); await goto(`${base}/login/`); return; }
+				}
 				errorText = d.error ?? 'Could not update profile.';
 				return;
 			}
@@ -134,7 +137,10 @@
 			});
 			const d = await res.json();
 			if (!res.ok) {
-				if (res.status === 401 && !await fetchCurrentUser()) { clearStoredToken(); await goto(`${base}/login/`); return; }
+				if (res.status === 401) {
+					const st = await fetchAuthStatus();
+					if (!st.transientError && !st.user) { clearStoredToken(); await goto(`${base}/login/`); return; }
+				}
 				errorText = d.error ?? 'Could not update password.';
 				return;
 			}
@@ -152,7 +158,13 @@
 
 	async function handleSignOut() {
 		busy = true;
-		await logoutCurrentUser();
+		errorText = '';
+		const ok = await logoutCurrentUser();
+		busy = false;
+		if (!ok) {
+			errorText = 'Could not sign out cleanly. Please check your connection and try again.';
+			return;
+		}
 		await goto(`${base}/login/`, { replaceState: true });
 	}
 
