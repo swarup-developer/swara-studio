@@ -168,10 +168,14 @@
 
 <a href="#main-content" class="skip-link">Skip to main content</a>
 
-{#if siteBanner && !bannerDismissed}
+{#if !isLoginPage && !isAdminPage && siteBanner && !bannerDismissed}
 	<div class="site-banner" role="status">
 		<span>{siteBanner}</span>
-		<button type="button" class="banner-close" aria-label="Dismiss announcement" onclick={() => (bannerDismissed = true)}>✕</button>
+		<button type="button" class="banner-close" aria-label="Dismiss announcement" onclick={() => (bannerDismissed = true)}>
+			<svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
+				<path d="M3 3l8 8M11 3l-8 8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+			</svg>
+		</button>
 	</div>
 {/if}
 
@@ -179,7 +183,11 @@
 <header class="site-header">
 	<div class="header-inner">
 		<a class="brand" href={`${base}/`} aria-label="Swara Studio home">
-			<span class="brand-mark" aria-hidden="true">♪</span>
+			<svg class="brand-mark" width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+				<path d="M9 18V5l12-2v13" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+				<circle cx="6" cy="18" r="3" fill="currentColor" />
+				<circle cx="18" cy="16" r="3" fill="currentColor" />
+			</svg>
 			<span class="brand-text">
 				<strong>Swara Studio</strong>
 				<small>{siteTagline}</small>
@@ -279,7 +287,11 @@
 	<div class="footer-grid">
 		<div class="footer-brand">
 			<div class="footer-logo">
-				<span class="brand-mark small" aria-hidden="true">♪</span>
+				<svg class="brand-mark small" width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+					<path d="M9 18V5l12-2v13" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+					<circle cx="6" cy="18" r="3" fill="currentColor" />
+					<circle cx="18" cy="16" r="3" fill="currentColor" />
+				</svg>
 				<strong>Swara Studio</strong>
 			</div>
 			<p>

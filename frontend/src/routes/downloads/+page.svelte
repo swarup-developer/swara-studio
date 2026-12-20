@@ -41,6 +41,21 @@
 				}
 				next[b.id] = await getPackCacheStatus(b.id, b.manifest);
 			}
+			// Check open-source external CDN packs (zero server hosting)
+			const cache = typeof caches !== 'undefined' ? await caches.open('swara-samples-v1') : null;
+			for (const pack of Object.values(SAMPLE_PACK_CATALOG)) {
+				if (pack.externalCdn && pack.cdnManifestUrl) {
+					const hit = cache ? await cache.match(pack.cdnManifestUrl) : undefined;
+					next[pack.id] = {
+						id: pack.id,
+						available: true,
+						manifestUrl: pack.cdnManifestUrl,
+						cached: Boolean(hit),
+						cachedFiles: hit ? 1 : 0,
+						totalFiles: 1
+					};
+				}
+			}
 			statuses = next;
 			storage = await getStorageEstimate();
 		} catch (e) {
@@ -52,15 +67,26 @@
 
 	async function handleDownload(id: string) {
 		const st = statuses[id];
+		const pack = SAMPLE_PACK_CATALOG[id];
 		if (!st || !st.available) return;
 		busyPack = id;
 		errorText = '';
-		statusText = `Downloading ${SAMPLE_PACK_CATALOG[id]?.name ?? id} into browser storage...`;
+		statusText = `Downloading ${pack?.name ?? id} into browser storage...`;
 		try {
-			const result = await downloadPackToBrowser(id, st.manifestUrl, (done, total, file) => {
-				progressMap = { ...progressMap, [id]: { done, total, file } };
-			});
-			statusText = `Saved ${result.totalFiles} files for ${SAMPLE_PACK_CATALOG[id]?.name ?? id} in browser storage.`;
+			if (pack?.externalCdn && pack.cdnManifestUrl) {
+				const cache = await caches.open('swara-samples-v1');
+				progressMap = { ...progressMap, [id]: { done: 0, total: 1, file: pack.id } };
+				const res = await fetch(pack.cdnManifestUrl);
+				if (!res.ok) throw new Error(`CDN returned HTTP ${res.status}`);
+				await cache.put(pack.cdnManifestUrl, res);
+				progressMap = { ...progressMap, [id]: { done: 1, total: 1, file: pack.id } };
+				statusText = `Saved ${pack.name} from open CDN into browser storage.`;
+			} else {
+				const result = await downloadPackToBrowser(id, st.manifestUrl, (done, total, file) => {
+					progressMap = { ...progressMap, [id]: { done, total, file } };
+				});
+				statusText = `Saved ${result.totalFiles} files for ${pack?.name ?? id} in browser storage.`;
+			}
 			await refreshAll();
 		} catch (e) {
 			errorText = e instanceof Error ? e.message : 'Download failed.';

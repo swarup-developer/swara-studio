@@ -11,6 +11,8 @@ export interface SamplePackInfo {
 	estimatedSize: string;
 	sourceUrl: string;
 	description: string;
+	externalCdn?: boolean;
+	cdnManifestUrl?: string;
 }
 
 export const SAMPLE_PACK_CATALOG: Record<string, SamplePackInfo> = {
@@ -19,22 +21,74 @@ export const SAMPLE_PACK_CATALOG: Record<string, SamplePackInfo> = {
 		name: 'Salamander Grand Piano V3 (Yamaha C5)',
 		subtitle: 'Multi-velocity acoustic concert grand',
 		license: 'CC BY 3.0 — Alexander Holm',
-		quality: '3 velocity layers • Stereo',
+		quality: '3 velocity layers • Stereo HQ',
 		estimatedSize: '~15 MB',
 		sourceUrl: 'https://archive.org/details/SalamanderGrandPianoV3',
 		description:
-			'Open-source Yamaha C5 grand piano recordings captured across soft, medium, and strong key velocities for natural, non-robotic dynamics.'
+			'Open-source Yamaha C5 grand piano recordings captured across soft, medium, and strong key velocities for natural, expressive dynamics.'
 	},
 	sitar: {
 		id: 'sitar',
 		name: 'Indian Concert Sitar (Raikar)',
 		subtitle: 'Authentic plucked attack recordings',
 		license: 'CC0 Public Domain — Dr. Narayan Bhagawan Raikar',
-		quality: 'Acoustic recordings • MP3',
+		quality: 'Acoustic recordings • MP3 HQ',
 		estimatedSize: '~2.3 MB',
 		sourceUrl: 'https://github.com/sfzinstruments/Discord-SFZ-GM-Bank',
 		description:
 			'Open-licensed classical sitar recordings mapped from the Discord SFZ GM Bank for expressive Indian melodies and alaap passages.'
+	},
+	'bright-piano': {
+		id: 'bright-piano',
+		name: 'Bright Acoustic Piano (MusyngKite)',
+		subtitle: 'Crisp upright & studio pop piano (Open CDN)',
+		license: 'Open SoundFont (via gleitz/midi-js-soundfonts CDN)',
+		quality: 'Browser-cached • Zero server hosting',
+		estimatedSize: '~1.2 MB',
+		sourceUrl: 'https://github.com/gleitz/midi-js-soundfonts',
+		description:
+			'Downloaded straight from the open-source midi-js-soundfonts CDN into your browser cache. Ideal for upbeat pop and background cues.',
+		externalCdn: true,
+		cdnManifestUrl: 'https://gleitz.github.io/midi-js-soundfonts/MusyngKite/bright_acoustic_piano-mp3.js'
+	},
+	'electric-piano-rhodes': {
+		id: 'electric-piano-rhodes',
+		name: 'Rhodes / Electric Piano 1 (MusyngKite)',
+		subtitle: 'Warm vintage electric piano (Open CDN)',
+		license: 'Open SoundFont (via gleitz/midi-js-soundfonts CDN)',
+		quality: 'Browser-cached • Zero server hosting',
+		estimatedSize: '~1.4 MB',
+		sourceUrl: 'https://github.com/gleitz/midi-js-soundfonts',
+		description:
+			'Warm Rhodes-style electric piano tones fetched directly from open CDN into your browser storage for lo-fi, R&B, and chill backing tracks.',
+		externalCdn: true,
+		cdnManifestUrl: 'https://gleitz.github.io/midi-js-soundfonts/MusyngKite/electric_piano_1-mp3.js'
+	},
+	'acoustic-guitar-nylon': {
+		id: 'acoustic-guitar-nylon',
+		name: 'Classical Nylon Guitar (MusyngKite)',
+		subtitle: 'Warm plucked acoustic strings (Open CDN)',
+		license: 'Open SoundFont (via gleitz/midi-js-soundfonts CDN)',
+		quality: 'Browser-cached • Zero server hosting',
+		estimatedSize: '~1.3 MB',
+		sourceUrl: 'https://github.com/gleitz/midi-js-soundfonts',
+		description:
+			'Fingerstyle acoustic guitar samples cached right in your browser for gentle intros, arpeggios, and devotional melodies.',
+		externalCdn: true,
+		cdnManifestUrl: 'https://gleitz.github.io/midi-js-soundfonts/MusyngKite/acoustic_guitar_nylon-mp3.js'
+	},
+	'string-ensemble': {
+		id: 'string-ensemble',
+		name: 'Orchestral String Ensemble (MusyngKite)',
+		subtitle: 'Lush cinematic pads & chords (Open CDN)',
+		license: 'Open SoundFont (via gleitz/midi-js-soundfonts CDN)',
+		quality: 'Browser-cached • Zero server hosting',
+		estimatedSize: '~1.5 MB',
+		sourceUrl: 'https://github.com/gleitz/midi-js-soundfonts',
+		description:
+			'Full string section soundfont fetched directly from open CDN into your browser for rich background music beds and film scores.',
+		externalCdn: true,
+		cdnManifestUrl: 'https://gleitz.github.io/midi-js-soundfonts/MusyngKite/string_ensemble_1-mp3.js'
 	}
 };
 
