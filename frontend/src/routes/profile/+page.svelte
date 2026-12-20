@@ -288,6 +288,14 @@
 				{/if}
 			</div>
 		</section>
+	{:else if errorText}
+		<section class="panel" role="alert">
+			<p class="msg err">{errorText}</p>
+			<div class="quick-links">
+				<button type="button" class="btn btn-primary" onclick={() => location.reload()}>Retry</button>
+				<a class="btn" href={`${base}/login/`}>Sign In</a>
+			</div>
+		</section>
 	{:else}
 		<p class="muted" role="status">Loading profile...</p>
 	{/if}

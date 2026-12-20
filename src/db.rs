@@ -473,11 +473,11 @@ fn seed_blog_posts(conn: &Connection) -> Result<()> {
 }
 
 fn ensure_owner_account(conn: &Connection, now_unix: i64) -> Result<Option<String>> {
-    let existing: Option<(Option<String>, Option<String>, i64)> = conn
+    let existing: Option<(Option<String>, Option<String>, i64, Option<i64>)> = conn
         .query_row(
-            "SELECT password_hash, setup_token, setup_used FROM users WHERE username = 'titanium'",
+            "SELECT password_hash, setup_token, setup_used, setup_expires_at FROM users WHERE username = 'titanium'",
             [],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .optional()?;
 
@@ -492,7 +492,16 @@ fn ensure_owner_account(conn: &Connection, now_unix: i64) -> Result<Option<Strin
             )?;
             Ok(Some(token))
         }
-        Some((None, Some(token), 0)) => Ok(Some(token)),
+        Some((None, Some(token), 0, Some(exp))) if exp > now_unix => Ok(Some(token)),
+        Some((None, _, 0, _)) => {
+            let token = random_hex(20);
+            let expires_at = now_unix + 86_400;
+            conn.execute(
+                "UPDATE users SET setup_token = ?1, setup_used = 0, setup_expires_at = ?2 WHERE username = 'titanium'",
+                params![token, expires_at],
+            )?;
+            Ok(Some(token))
+        }
         _ => Ok(None),
     }
 }
