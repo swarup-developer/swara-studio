@@ -118,7 +118,8 @@ export function parseMidiBuffer(buffer: ArrayBuffer): { events: NoteEvent[]; bpm
 	let bpm = 110;
 	const rawNotes: { midi: number; startTick: number; endTick: number; velocity: number }[] = [];
 
-	for (let t = 0; t < trackCount && offset + 8 <= data.byteLength; t++) {
+	for (let t = 0; t < trackCount; t++) {
+		if (offset + 8 > data.byteLength) throw new Error("MIDI file is missing declared tracks.");
 		const chunkId = readStr(4);
 		const trackLen = data.getUint32(offset);
 		offset += 4;
@@ -188,10 +189,10 @@ export function parseMidiBuffer(buffer: ArrayBuffer): { events: NoteEvent[]; bpm
 				if (open) {
 					if (rawNotes.length >= 20_000) throw new Error("MIDI file has too many notes.");
 					rawNotes.push({
-						midi: clampMidi(d1),
+						midi: Math.max(0, Math.min(127, d1)),
 						startTick: open.startTick,
-						endTick: Math.max(open.startTick + ppq / 8, tick),
-						velocity: Math.max(0.25, open.velocity)
+						endTick: Math.max(open.startTick + ppq / 16, tick),
+						velocity: Math.max(0.05, open.velocity)
 					});
 					openNotes.delete(key);
 				}
@@ -202,12 +203,12 @@ export function parseMidiBuffer(buffer: ArrayBuffer): { events: NoteEvent[]; bpm
 
 	rawNotes.sort((a, b) => a.startTick - b.startTick || a.midi - b.midi);
 
-	// Group simultaneous notes (within 1/16th beat) into chords
+	// Group truly simultaneous notes (within 1 tick tolerance) into chords
 	const events: NoteEvent[] = [];
-	const groupTol = ppq / 16;
+	const groupTol = 1;
 	for (const n of rawNotes) {
 		const startBeat = n.startTick / ppq;
-		const durBeat = Math.max(0.125, (n.endTick - n.startTick) / ppq);
+		const durBeat = Math.max(0.0625, (n.endTick - n.startTick) / ppq);
 		const last = events[events.length - 1];
 		if (last && Math.abs(last.startBeat * ppq - n.startTick) <= groupTol) {
 			if (!last.midi.includes(n.midi)) last.midi.push(n.midi);

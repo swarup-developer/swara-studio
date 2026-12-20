@@ -169,11 +169,18 @@ export function parseScore(input: string, defaultOctave = 4, sargamRootMidi = 60
 
 		if (body.startsWith('[') && body.endsWith(']')) {
 			const parts = body.slice(1, -1).trim().split(/\s+/).filter(Boolean);
+			if (parts.length === 0) {
+				unknown.push(`${raw} (empty chord)`);
+				continue;
+			}
 			const chordMidi: number[] = [];
 			for (const p of parts) {
 				const m = parseNote(p);
-				if (m !== null) chordMidi.push(m);
-				else unknown.push(p);
+				if (m !== null) {
+					if (!chordMidi.includes(m)) chordMidi.push(m);
+				} else {
+					unknown.push(p);
+				}
 			}
 			if (chordMidi.length) {
 				events.push({
@@ -212,13 +219,19 @@ export function parseScore(input: string, defaultOctave = 4, sargamRootMidi = 60
 }
 
 export function eventsToNotationText(events: NoteEvent[]): string {
-	return events
-		.map((ev) => {
-			const dur = Number(ev.durationBeats.toFixed(2));
-			const body = ev.midi.length > 1 ? `[${ev.midi.map(midiToWestern).join(' ')}]` : midiToWestern(ev.midi[0]);
-			return dur === 1 ? body : `${body}:${dur}`;
-		})
-		.join(' ');
+	const tokens: string[] = [];
+	let cursor = 0;
+	for (const ev of events) {
+		const gap = Number((ev.startBeat - cursor).toFixed(3));
+		if (gap > 0.005) {
+			tokens.push(gap === 1 ? '-' : `-:${gap}`);
+		}
+		const dur = Number(ev.durationBeats.toFixed(3));
+		const body = ev.midi.length > 1 ? `[${ev.midi.map(midiToWestern).join(' ')}]` : midiToWestern(ev.midi[0]);
+		tokens.push(dur === 1 ? body : `${body}:${dur}`);
+		cursor = ev.startBeat + ev.durationBeats;
+	}
+	return tokens.join(' ');
 }
 
 export const DEMO_PRESETS: Record<string, DemoPreset> = {
