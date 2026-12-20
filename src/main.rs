@@ -1999,6 +1999,8 @@ struct ProjectUpsertRequest {
     bpm: i64,
     #[serde(default = "default_sargam_root_i64")]
     sargam_root: i64,
+    #[serde(default)]
+    transpose: i64,
 }
 
 fn default_instrument() -> String { "splendid-grand".to_string() }
@@ -2065,6 +2067,7 @@ async fn save_project(
         instrument,
         req.bpm.clamp(40, 240),
         req.sargam_root.clamp(24, 96),
+        req.transpose.clamp(-12, 12),
         unix_now(),
     )
     .map_err(|_| {

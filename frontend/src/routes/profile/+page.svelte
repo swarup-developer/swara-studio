@@ -2,7 +2,7 @@
 	import { onMount } from 'svelte';
 	import { base } from '$app/paths';
 	import { goto } from '$app/navigation';
-	import { clearStoredToken, fetchCurrentUser, getStoredToken, logoutCurrentUser, type AuthUser } from '$lib/auth';
+	import { clearStoredToken, fetchAuthStatus, fetchCurrentUser, getStoredToken, logoutCurrentUser, type AuthUser } from '$lib/auth';
 
 	let user = $state<AuthUser | null>(null);
 	let displayName = $state('');
@@ -19,6 +19,7 @@
 		instrument: string;
 		bpm: number;
 		sargam_root: number;
+		transpose?: number;
 		updated_at: number;
 	}
 	let projects = $state<CloudProject[]>([]);
@@ -69,7 +70,7 @@
 	function projectStudioLink(p: CloudProject): string {
 		try {
 			const payload = btoa(
-				unescape(encodeURIComponent(JSON.stringify({ n: p.notes, b: p.bpm, i: p.instrument, t: 0, r: p.sargam_root })))
+				unescape(encodeURIComponent(JSON.stringify({ n: p.notes, b: p.bpm, i: p.instrument, t: p.transpose ?? 0, r: p.sargam_root })))
 			);
 			return `${base}/studio/#score=${payload}`;
 		} catch {
@@ -168,7 +169,11 @@
 	}
 
 	onMount(async () => {
-		const u = await fetchCurrentUser();
+		const { user: u, transientError } = await fetchAuthStatus();
+		if (transientError) {
+			errorText = 'Could not verify your session due to a temporary connection issue. Please refresh.';
+			return;
+		}
 		if (!u) {
 			await goto(`${base}/login/?next=${encodeURIComponent(`${base}/profile/`)}`, { replaceState: true });
 			return;

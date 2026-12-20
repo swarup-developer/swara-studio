@@ -302,6 +302,7 @@ pub fn init_db(db_path: &str, now_unix: i64) -> Result<(Connection, Option<Strin
             instrument TEXT NOT NULL,
             bpm INTEGER NOT NULL,
             sargam_root INTEGER NOT NULL,
+            transpose INTEGER NOT NULL DEFAULT 0,
             updated_at INTEGER NOT NULL,
             created_at INTEGER NOT NULL,
             FOREIGN KEY (owner_username) REFERENCES users(username) ON DELETE CASCADE
@@ -395,6 +396,22 @@ pub fn init_db(db_path: &str, now_unix: i64) -> Result<(Connection, Option<Strin
         conn.execute("ALTER TABLE users ADD COLUMN google_sub TEXT", [])?;
     }
     conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_google_sub ON users(google_sub)", [])?;
+    let has_setup_expires: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('users') WHERE name='setup_expires_at')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !has_setup_expires {
+        conn.execute("ALTER TABLE users ADD COLUMN setup_expires_at INTEGER", [])?;
+    }
+    let has_transpose: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('projects') WHERE name='transpose')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !has_transpose {
+        conn.execute("ALTER TABLE projects ADD COLUMN transpose INTEGER NOT NULL DEFAULT 0", [])?;
+    }
     seed_help_articles(&conn)?;
     seed_blog_posts(&conn)?;
     seed_default_settings(&conn)?;
@@ -467,10 +484,11 @@ fn ensure_owner_account(conn: &Connection, now_unix: i64) -> Result<Option<Strin
     match existing {
         None => {
             let token = random_hex(20);
+            let expires_at = now_unix + 86_400;
             conn.execute(
-                "INSERT INTO users (username, display_name, role, password_hash, setup_token, setup_used, created_at)
-                 VALUES ('titanium', 'Titanium (Owner)', 'owner', NULL, ?1, 0, ?2)",
-                params![token, now_unix],
+                "INSERT INTO users (username, display_name, role, password_hash, setup_token, setup_used, setup_expires_at, created_at)
+                 VALUES ('titanium', 'Titanium (Owner)', 'owner', NULL, ?1, 0, ?2, ?3)",
+                params![token, expires_at, now_unix],
             )?;
             Ok(Some(token))
         }
@@ -487,10 +505,11 @@ pub fn create_user_with_setup(
     now_unix: i64,
 ) -> Result<String> {
     let token = random_hex(20);
+    let expires_at = now_unix + 86_400;
     conn.execute(
-        "INSERT INTO users (username, display_name, role, password_hash, setup_token, setup_used, created_at)
-         VALUES (?1, ?2, ?3, NULL, ?4, 0, ?5)",
-        params![username, display_name, role, token, now_unix],
+        "INSERT INTO users (username, display_name, role, password_hash, setup_token, setup_used, setup_expires_at, created_at)
+         VALUES (?1, ?2, ?3, NULL, ?4, 0, ?5, ?6)",
+        params![username, display_name, role, token, expires_at, now_unix],
     )?;
     Ok(token)
 }
@@ -559,7 +578,6 @@ pub fn reset_user_setup_token(conn: &Connection, username: &str) -> Result<Optio
         .unwrap_or(0)
         + 86_400; // 24-hour expiry
     let tx = conn.unchecked_transaction()?;
-    let _ = tx.execute("ALTER TABLE users ADD COLUMN setup_expires_at INTEGER", []);
     let updated = tx.execute(
         "UPDATE users SET setup_token = ?1, setup_used = 0, setup_expires_at = ?2, password_hash = NULL, google_sub = NULL WHERE username = ?3",
         params![token, expires_at, username],
@@ -578,11 +596,10 @@ pub fn find_setup_user(conn: &Connection, token: &str) -> Result<Option<(String,
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
-    let _ = conn.execute("ALTER TABLE users ADD COLUMN setup_expires_at INTEGER", []);
     conn.query_row(
         "SELECT username, display_name, role FROM users
          WHERE setup_token = ?1 AND setup_used = 0
-           AND (setup_expires_at IS NULL OR setup_expires_at > ?2)",
+           AND setup_expires_at IS NOT NULL AND setup_expires_at > ?2",
         params![token, now],
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )
@@ -1221,13 +1238,14 @@ pub struct ProjectRow {
     pub instrument: String,
     pub bpm: i64,
     pub sargam_root: i64,
+    pub transpose: i64,
     pub updated_at: i64,
     pub created_at: i64,
 }
 
 pub fn list_user_projects(conn: &Connection, owner_username: &str) -> Result<Vec<ProjectRow>> {
     let mut stmt = conn.prepare(
-        "SELECT id, owner_username, title, notes, instrument, bpm, sargam_root, updated_at, created_at
+        "SELECT id, owner_username, title, notes, instrument, bpm, sargam_root, transpose, updated_at, created_at
          FROM projects WHERE owner_username = ?1
          ORDER BY updated_at DESC",
     )?;
@@ -1240,8 +1258,9 @@ pub fn list_user_projects(conn: &Connection, owner_username: &str) -> Result<Vec
             instrument: r.get(4)?,
             bpm: r.get(5)?,
             sargam_root: r.get(6)?,
-            updated_at: r.get(7)?,
-            created_at: r.get(8)?,
+            transpose: r.get(7)?,
+            updated_at: r.get(8)?,
+            created_at: r.get(9)?,
         })
     })?;
     rows.collect()
@@ -1256,6 +1275,7 @@ pub fn upsert_user_project(
     instrument: &str,
     bpm: i64,
     sargam_root: i64,
+    transpose: i64,
     now_unix: i64,
 ) -> Result<ProjectRow> {
     let id = id_opt
@@ -1284,16 +1304,17 @@ pub fn upsert_user_project(
         .optional()?
         .unwrap_or(now_unix);
     conn.execute(
-        "INSERT INTO projects (id, owner_username, title, notes, instrument, bpm, sargam_root, updated_at, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+        "INSERT INTO projects (id, owner_username, title, notes, instrument, bpm, sargam_root, transpose, updated_at, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
          ON CONFLICT(id) DO UPDATE SET
            title = excluded.title,
            notes = excluded.notes,
            instrument = excluded.instrument,
            bpm = excluded.bpm,
            sargam_root = excluded.sargam_root,
+           transpose = excluded.transpose,
            updated_at = excluded.updated_at",
-        params![final_id, owner_username, title, notes, instrument, bpm, sargam_root, now_unix, created_at],
+        params![final_id, owner_username, title, notes, instrument, bpm, sargam_root, transpose, now_unix, created_at],
     )?;
     Ok(ProjectRow {
         id: final_id,
@@ -1303,6 +1324,7 @@ pub fn upsert_user_project(
         instrument: instrument.to_string(),
         bpm,
         sargam_root,
+        transpose,
         updated_at: now_unix,
         created_at,
     })

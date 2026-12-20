@@ -562,7 +562,8 @@
 					notes: notes.trim(),
 					instrument: instrumentId,
 					bpm,
-					sargam_root: sargamRootMidi
+					sargam_root: sargamRootMidi,
+					transpose
 				})
 			});
 			const data = await res.json().catch(() => ({}));

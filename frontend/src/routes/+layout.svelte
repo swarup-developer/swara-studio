@@ -2,7 +2,7 @@
 	import { base } from '$app/paths';
 	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
-	import { fetchCurrentUser, logoutCurrentUser, type AuthUser } from '$lib/auth';
+	import { fetchAuthStatus, logoutCurrentUser, type AuthUser } from '$lib/auth';
 	import '../app.css';
 
 	let { children } = $props();
@@ -24,6 +24,7 @@
 	let bannerDismissed = $state(false);
 	let currentUser = $state<AuthUser | null>(null);
 	let authChecked = $state(false);
+	let authTransientError = $state(false);
 	let deferredInstall: (Event & { prompt: () => Promise<void>; userChoice: Promise<{ outcome: string }> }) | null = $state(null);
 
 	async function installApp() {
@@ -45,14 +46,15 @@
 	const isPublicAuthPage = $derived(!isProtectedAppPage);
 	const isRecoveryPage = $derived(isAdminPage || isLoginPage || page.url.pathname.startsWith(`${base}/help/setup`));
 	const blocked = $derived(!isRecoveryPage && siteMode !== 'online');
-	const authRequired = $derived(isProtectedAppPage && authChecked && !currentUser);
+	const authRequired = $derived(isProtectedAppPage && authChecked && !authTransientError && !currentUser);
 
 	let authRequest = 0;
 	async function refreshAuth() {
 		const request = ++authRequest;
-		const user = await fetchCurrentUser();
+		const { user, transientError } = await fetchAuthStatus();
 		if (request !== authRequest) return;
 		currentUser = user;
+		authTransientError = transientError;
 		authChecked = true;
 	}
 
