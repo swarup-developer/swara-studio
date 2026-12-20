@@ -56,6 +56,9 @@
 	let manualEmail = $state('');
 	let category = $state(categories[0]);
 	let subcategory = $state(CATEGORY_OPTIONS[categories[0]][0]);
+	let categoryOpen = $state(false);
+	let categoryBtn = $state<HTMLButtonElement | undefined>();
+	let categoryWrap = $state<HTMLElement | undefined>();
 	let message = $state('');
 	let status = $state('');
 	let statusIsError = $state(false);
@@ -64,11 +67,65 @@
 	const subcategories = $derived(CATEGORY_OPTIONS[category] ?? ['Other']);
 	const effectiveEmail = $derived(accountEmail || manualEmail.trim());
 
-	function handleCategoryChange(nextCategory: string) {
+	function toggleCategory(e?: Event) {
+		e?.preventDefault();
+		categoryOpen = !categoryOpen;
+		categoryBtn?.focus();
+	}
+
+	function selectCategory(nextCategory: string) {
 		category = nextCategory;
 		const options = CATEGORY_OPTIONS[nextCategory] ?? ['Other'];
 		subcategory = options[0];
+		categoryOpen = false;
+		categoryBtn?.focus();
 	}
+
+	function onCategoryButtonKeydown(e: KeyboardEvent) {
+		if (e.key === 'Enter' || e.key === ' ') {
+			e.preventDefault();
+			toggleCategory();
+		} else if (e.key === 'Escape' && categoryOpen) {
+			e.preventDefault();
+			categoryOpen = false;
+			categoryBtn?.focus();
+		} else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+			e.preventDefault();
+			if (!categoryOpen) {
+				categoryOpen = true;
+				return;
+			}
+			const idx = categories.indexOf(category);
+			const next =
+				e.key === 'ArrowDown'
+					? (idx + 1) % categories.length
+					: (idx - 1 + categories.length) % categories.length;
+			category = categories[next];
+			subcategory = (CATEGORY_OPTIONS[category] ?? ['Other'])[0];
+		}
+	}
+
+	function onOptionKeydown(e: KeyboardEvent, cat: string) {
+		if (e.key === 'Enter' || e.key === ' ') {
+			e.preventDefault();
+			selectCategory(cat);
+		} else if (e.key === 'Escape') {
+			e.preventDefault();
+			categoryOpen = false;
+			categoryBtn?.focus();
+		}
+	}
+
+	function onDocClick(e: Event) {
+		if (categoryOpen && categoryWrap && !categoryWrap.contains(e.target as Node)) {
+			categoryOpen = false;
+		}
+	}
+
+	$effect(() => {
+		document.addEventListener('click', onDocClick);
+		return () => document.removeEventListener('click', onDocClick);
+	});
 
 	async function sendMessage(e: SubmitEvent) {
 		e.preventDefault();
@@ -113,9 +170,8 @@
 <main class="doc-page">
 	<h1>Contact Us</h1>
 	<p class="intro">
-		Have feedback, an audio issue, an accessibility suggestion, or a feature request? Choose the
-		category below and send us a message. Your name and email are pulled automatically from your
-		signed-in account.
+		Have feedback, an audio issue, an accessibility suggestion, or a feature request? Choose a
+		category below and send us a message. Your name and email are locked to your signed-in account.
 	</p>
 
 	<section class="doc-card">
@@ -123,12 +179,12 @@
 			<div class="row-two">
 				<label class="field">
 					<span>Your Name (from your account)</span>
-					<input type="text" value={accountName} readonly aria-readonly="true" required />
+					<input type="text" value={accountName} disabled required />
 				</label>
 				{#if accountEmail}
 					<label class="field">
 						<span>Email (from your account)</span>
-						<input type="email" value={accountEmail} readonly aria-readonly="true" required />
+						<input type="email" value={accountEmail} disabled required />
 					</label>
 				{:else}
 					<label class="field">
@@ -145,14 +201,48 @@
 			</div>
 
 			<div class="row-two">
-				<label class="field">
-					<span>Category</span>
-					<select value={category} onchange={(e) => handleCategoryChange((e.currentTarget as HTMLSelectElement).value)} required>
-						{#each categories as cat}
-							<option value={cat}>{cat}</option>
-						{/each}
-					</select>
-				</label>
+				<div class="field category-field" bind:this={categoryWrap}>
+					<span id="contact-category-label">Category</span>
+					<button
+						type="button"
+						class="category-trigger"
+						bind:this={categoryBtn}
+						aria-labelledby="contact-category-label"
+						aria-haspopup="listbox"
+						aria-expanded={categoryOpen}
+						aria-controls="contact-category-list"
+						onclick={toggleCategory}
+						onkeydown={onCategoryButtonKeydown}
+					>
+						<span>{category}</span>
+						<span class="chevron" aria-hidden="true">{categoryOpen ? '▴' : '▾'}</span>
+					</button>
+					{#if categoryOpen}
+						<ul
+							id="contact-category-list"
+							class="category-list"
+							role="listbox"
+							aria-labelledby="contact-category-label"
+						>
+							{#each categories as cat (cat)}
+								<li role="presentation">
+									<button
+										type="button"
+										class="category-option"
+										class:selected={category === cat}
+										role="option"
+										aria-selected={category === cat}
+										onclick={() => selectCategory(cat)}
+										onkeydown={(e) => onOptionKeydown(e, cat)}
+									>
+										{cat}
+									</button>
+								</li>
+							{/each}
+						</ul>
+					{/if}
+				</div>
+
 				<label class="field">
 					<span>Subcategory</span>
 					<select bind:value={subcategory} required>
@@ -227,7 +317,8 @@
 		font-size: 0.9rem;
 	}
 	.field input,
-	.field select {
+	.field select,
+	.category-trigger {
 		background: var(--bg-input);
 		color: var(--text);
 		border: 1px solid var(--border);
@@ -236,9 +327,66 @@
 		min-height: 44px;
 		font: inherit;
 	}
-	.field input[readonly] {
-		opacity: 0.85;
+	.field input:disabled {
+		opacity: 0.75;
 		cursor: not-allowed;
+		pointer-events: none;
+	}
+	.category-field {
+		position: relative;
+	}
+	.category-trigger {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		text-align: left;
+		cursor: pointer;
+	}
+	.category-trigger[aria-expanded='true'] {
+		border-color: var(--accent);
+	}
+	.chevron {
+		color: var(--text-muted);
+		font-size: 0.85rem;
+	}
+	.category-list {
+		position: absolute;
+		top: calc(100% + 0.3rem);
+		left: 0;
+		right: 0;
+		z-index: 30;
+		margin: 0;
+		padding: 0.35rem;
+		list-style: none;
+		background: var(--bg-elev);
+		border: 1px solid var(--border);
+		border-radius: 10px;
+		box-shadow: var(--shadow);
+		display: flex;
+		flex-direction: column;
+		gap: 0.2rem;
+	}
+	.category-option {
+		width: 100%;
+		text-align: left;
+		border: 0;
+		background: transparent;
+		color: var(--text);
+		border-radius: 7px;
+		padding: 0.5rem 0.65rem;
+		min-height: 40px;
+		font: inherit;
+		cursor: pointer;
+	}
+	.category-option:hover,
+	.category-option:focus-visible {
+		background: var(--bg-input);
+		color: var(--accent);
+	}
+	.category-option.selected {
+		background: var(--bg-input);
+		color: var(--accent);
+		font-weight: 650;
 	}
 	.hint {
 		color: var(--text-muted);

@@ -27,6 +27,18 @@
 	let authTransientError = $state(false);
 	let deferredInstall: (Event & { prompt: () => Promise<void>; userChoice: Promise<{ outcome: string }> }) | null = $state(null);
 
+	const TIPS_OF_THE_DAY = [
+		'Paste Hindi, Sargam, Western, or numbered notes in Studio — Swara detects them automatically.',
+		'Add a colon after any note (like Sa:2 or C4:0.5) to control how long it holds.',
+		'Wrap notes in brackets like [C3 G3 E4]:2 to play rich piano chords together.',
+		'Switch to High Contrast theme in Settings for maximum readability.',
+		'Use the Pitch Tuner in Tools to check vocal or instrument pitch in real time.',
+		'Save Yamaha C5 recordings offline from the Download Center for instant loading.',
+		'Include BPM: 96 in pasted song notes and Studio will set the tempo automatically.'
+	];
+	const dayOfYear = Math.floor((Date.now() - new Date(new Date().getFullYear(), 0, 0).getTime()) / 86_400_000);
+	const tipOfTheDay = TIPS_OF_THE_DAY[Math.abs(dayOfYear) % TIPS_OF_THE_DAY.length];
+
 	async function installApp() {
 		if (!deferredInstall) return;
 		await deferredInstall.prompt();
@@ -309,6 +321,10 @@
 			</div>
 		</div>
 	</div>
+	<div class="tip-bar" role="note" aria-label="Tip of the day">
+		<span class="tip-label">Tip of the Day</span>
+		<span class="tip-text">{tipOfTheDay}</span>
+	</div>
 </header>
 {/if}
 
@@ -393,6 +409,30 @@
 		align-items: center;
 		justify-content: space-between;
 		gap: 1rem;
+	}
+	.tip-bar {
+		border-top: 1px solid var(--border);
+		background: color-mix(in srgb, var(--bg) 72%, var(--bg-elev));
+		padding: 0.4rem 1.25rem;
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		justify-content: center;
+		gap: 0.5rem;
+		font-size: 0.84rem;
+		color: var(--text-muted);
+		text-align: center;
+	}
+	.tip-label {
+		font-size: 0.7rem;
+		font-weight: 800;
+		text-transform: uppercase;
+		letter-spacing: 0.06em;
+		padding: 0.14rem 0.5rem;
+		border-radius: 999px;
+		background: color-mix(in srgb, var(--accent) 18%, transparent);
+		color: var(--accent-strong);
+		border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent);
 	}
 	.brand {
 		display: inline-flex;

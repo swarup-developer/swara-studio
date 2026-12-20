@@ -1,25 +1,37 @@
 <script lang="ts">
+	import { base } from '$app/paths';
+	import { getContext } from 'svelte';
+	import type { AuthUser } from '$lib/auth';
+
+	const getUser = getContext<(() => AuthUser | null) | undefined>('studio-user');
+	const user = $derived(getUser?.() ?? null);
+	const accountName = $derived(user?.display_name?.trim() || user?.username?.trim() || '');
+	const usernameIsEmail = $derived(Boolean(user?.username && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(user.username.trim())));
+	const accountEmail = $derived(usernameIsEmail ? user!.username.trim() : '');
+
 	let kind = $state<'dmca' | 'copyright' | 'accessibility' | 'abuse'>('dmca');
-	let name = $state('');
-	let email = $state('');
+	let manualEmail = $state('');
 	let target = $state('');
 	let details = $state('');
 	let goodFaith = $state(false);
 	let status = $state('');
 	let submitting = $state(false);
 
+	const effectiveEmail = $derived(accountEmail || manualEmail.trim());
+
 	async function submitReport(e: SubmitEvent) {
 		e.preventDefault();
 		submitting = true;
 		status = '';
 		try {
-			const res = await fetch('../api/reports', {
+			const res = await fetch(`${base}/api/reports`, {
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
+				credentials: 'same-origin',
 				body: JSON.stringify({
 					kind,
-					reporter_name: name,
-					reporter_email: email,
+					reporter_name: accountName,
+					reporter_email: effectiveEmail,
 					target_ref: target,
 					details,
 					good_faith_declaration: goodFaith
@@ -86,13 +98,20 @@
 				</select>
 			</label>
 			<label class="field">
-				<span>Your Name</span>
-				<input type="text" required bind:value={name} placeholder="Full name or organization" />
+				<span>Your Name (from your account)</span>
+				<input type="text" required value={accountName} disabled />
 			</label>
-			<label class="field">
-				<span>Email</span>
-				<input type="email" required bind:value={email} placeholder="you@example.com" />
-			</label>
+			{#if accountEmail}
+				<label class="field">
+					<span>Email (from your account)</span>
+					<input type="email" required value={accountEmail} disabled />
+				</label>
+			{:else}
+				<label class="field">
+					<span>Reply Email</span>
+					<input type="email" required bind:value={manualEmail} placeholder="you@example.com" />
+				</label>
+			{/if}
 			<label class="field">
 				<span>Target URL / Title / Composition ID</span>
 				<input type="text" required bind:value={target} placeholder="Link or title" />
@@ -107,7 +126,7 @@
 					<span>I declare in good faith that this claim is accurate and authorized.</span>
 				</label>
 			{/if}
-			<button type="submit" class="btn btn-primary" disabled={submitting}>
+			<button type="submit" class="btn btn-primary" disabled={submitting || !accountName || !effectiveEmail}>
 				{submitting ? 'Submitting…' : 'Submit Report'}
 			</button>
 			{#if status}
@@ -171,6 +190,11 @@
 		padding: 0.5rem 0.65rem;
 		min-height: 44px;
 		font: inherit;
+	}
+	.field input:disabled {
+		opacity: 0.75;
+		cursor: not-allowed;
+		pointer-events: none;
 	}
 	.check {
 		display: inline-flex;

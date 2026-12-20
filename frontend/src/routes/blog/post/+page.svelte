@@ -18,10 +18,40 @@
 	let recent = $state<BlogPost[]>([]);
 	let loading = $state(true);
 	let error = $state('');
+	let shareNotice = $state('');
 
-	const readMins = $derived(
-		post ? Math.max(1, Math.ceil(post.body.trim().split(/\s+/).length / 180)) : 1
+	const words = $derived(
+		post && post.body.trim() ? post.body.trim().split(/\s+/).length : 0
 	);
+	const readMins = $derived(Math.max(1, Math.ceil(words / 180)));
+
+	function formatDate(raw: string): string {
+		const d = new Date(raw);
+		if (Number.isNaN(d.getTime())) return raw;
+		return d.toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' });
+	}
+
+	async function shareCurrentPost() {
+		if (!post) return;
+		const url = location.href;
+		try {
+			if (navigator.share) {
+				await navigator.share({ title: post.title, text: post.excerpt, url });
+				shareNotice = 'Post shared!';
+			} else {
+				await navigator.clipboard.writeText(url);
+				shareNotice = 'Post link copied to clipboard!';
+			}
+		} catch (err) {
+			if (err instanceof DOMException && err.name === 'AbortError') return;
+			try {
+				await navigator.clipboard.writeText(url);
+				shareNotice = 'Post link copied to clipboard!';
+			} catch {
+				shareNotice = `Copy this link: ${url}`;
+			}
+		}
+	}
 
 	function escapeHtml(raw: string): string {
 		return raw
@@ -129,11 +159,17 @@
 				<p class="excerpt">{post.excerpt}</p>
 				<div class="byline">
 					<span class="avatar" aria-hidden="true">{post.author.slice(0, 1).toUpperCase()}</span>
-					<div>
+					<div class="byline-info">
 						<strong>{post.author}</strong>
-						<small>Published {post.published_at} • {readMins} min read</small>
+						<small>Posted {formatDate(post.published_at)} · {words} words · {readMins} min read</small>
 					</div>
+					<button type="button" class="btn btn-tiny share-post-btn" onclick={() => void shareCurrentPost()}>
+						Share
+					</button>
 				</div>
+				{#if shareNotice}
+					<p class="share-status" role="status">{shareNotice}</p>
+				{/if}
 				<div class="post-body">{@html renderedHtml}</div>
 			{/if}
 		</article>
@@ -219,12 +255,23 @@
 	.byline {
 		display: flex;
 		align-items: center;
+		flex-wrap: wrap;
 		gap: 0.75rem;
 		padding: 0.85rem 1rem;
 		border-radius: 12px;
 		background: var(--bg-input);
 		border: 1px solid var(--border);
-		margin-bottom: 1.5rem;
+		margin-bottom: 1rem;
+	}
+	.byline-info {
+		flex: 1;
+		min-width: 12rem;
+	}
+	.share-status {
+		margin: 0 0 1.25rem;
+		color: var(--secondary);
+		font-size: 0.88rem;
+		font-weight: 600;
 	}
 	.avatar {
 		width: 40px;

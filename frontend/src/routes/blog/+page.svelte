@@ -17,6 +17,7 @@
 	let search = $state('');
 	let loading = $state(true);
 	let loadError = $state('');
+	let shareNotice = $state('');
 
 	const tags = $derived(['All', ...new Set(posts.map((p) => p.tag))]);
 	const featuredPost = $derived(posts.find((p) => p.featured) ?? posts[0] ?? null);
@@ -35,8 +36,44 @@
 		})
 	);
 
+	function wordCount(body: string): number {
+		const trimmed = body.trim();
+		return trimmed ? trimmed.split(/\s+/).length : 0;
+	}
+
 	function readMins(body: string): number {
-		return Math.max(1, Math.ceil(body.trim().split(/\s+/).length / 180));
+		return Math.max(1, Math.ceil(wordCount(body) / 180));
+	}
+
+	function formatDate(raw: string): string {
+		const d = new Date(raw);
+		if (Number.isNaN(d.getTime())) return raw;
+		return d.toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' });
+	}
+
+	function postUrl(slug: string): string {
+		return new URL(`${base}/blog/post/?slug=${encodeURIComponent(slug)}`, location.origin).toString();
+	}
+
+	async function sharePost(post: BlogPost) {
+		const url = postUrl(post.slug);
+		try {
+			if (navigator.share) {
+				await navigator.share({ title: post.title, text: post.excerpt, url });
+				shareNotice = `Shared "${post.title}".`;
+			} else {
+				await navigator.clipboard.writeText(url);
+				shareNotice = `Link copied for "${post.title}".`;
+			}
+		} catch (err) {
+			if (err instanceof DOMException && err.name === 'AbortError') return;
+			try {
+				await navigator.clipboard.writeText(url);
+				shareNotice = `Link copied for "${post.title}".`;
+			} catch {
+				shareNotice = `Copy this link to share: ${url}`;
+			}
+		}
 	}
 
 	async function loadPosts() {
@@ -44,10 +81,10 @@
 		loadError = '';
 		try {
 			const res = await fetch(`${base}/api/blog`);
-			if (!res.ok) throw new Error("Could not load blog posts.");
+			if (!res.ok) throw new Error('Could not load blog posts.');
 			posts = (await res.json()) as BlogPost[];
 		} catch {
-			loadError = "Could not load blog posts. Please retry.";
+			loadError = 'Could not load blog posts. Please retry.';
 		} finally {
 			loading = false;
 		}
@@ -67,7 +104,6 @@
 </svelte:head>
 
 <main class="blog-wrap">
-	<!-- Google Keyword / Official Blog style header -->
 	<section class="blog-hero">
 		<span class="eyebrow">Swara Studio Blog</span>
 		<h1>News, updates &amp; stories</h1>
@@ -78,15 +114,29 @@
 		</label>
 	</section>
 
+	{#if shareNotice}
+		<p class="share-status" role="status">{shareNotice}</p>
+	{/if}
+
 	{#if !loading && featuredPost && tag === 'All' && !search.trim()}
-		<a class="featured-card" href={`${base}/blog/post/?slug=${encodeURIComponent(featuredPost.slug)}`}>
-			<span class="tag-pill featured">{featuredPost.tag} • Featured</span>
-			<h2>{featuredPost.title}</h2>
-			<p>{featuredPost.excerpt}</p>
-			<div class="meta">
-				<strong>{featuredPost.author}</strong> • {featuredPost.published_at} • {readMins(featuredPost.body)} min read
+		<article class="featured-card">
+			<a class="card-main" href={`${base}/blog/post/?slug=${encodeURIComponent(featuredPost.slug)}`}>
+				<span class="tag-pill featured">{featuredPost.tag} · Featured</span>
+				<h2>{featuredPost.title}</h2>
+				<p>{featuredPost.excerpt}</p>
+			</a>
+			<div class="card-footer">
+				<div class="meta">
+					<strong>{featuredPost.author}</strong>
+					<span>· Posted {formatDate(featuredPost.published_at)}</span>
+					<span>· {wordCount(featuredPost.body)} words</span>
+					<span>· {readMins(featuredPost.body)} min read</span>
+				</div>
+				<button type="button" class="btn btn-tiny share-btn" onclick={() => void sharePost(featuredPost)}>
+					Share
+				</button>
 			</div>
-		</a>
+		</article>
 	{/if}
 
 	<div class="filter-bar" role="group" aria-label="Filter posts by tag">
@@ -110,14 +160,24 @@
 	{:else}
 		<section class="posts-grid" aria-label="Latest blog posts">
 			{#each filtered as post (post.slug)}
-				<a class="post-card" href={`${base}/blog/post/?slug=${encodeURIComponent(post.slug)}`}>
-					<span class="tag-pill">{post.tag}</span>
-					<h3>{post.title}</h3>
-					<p>{post.excerpt}</p>
-					<div class="meta">
-						<span>{post.author}</span> • <span>{post.published_at}</span> • <span>{readMins(post.body)} min</span>
+				<article class="post-card">
+					<a class="card-main" href={`${base}/blog/post/?slug=${encodeURIComponent(post.slug)}`}>
+						<span class="tag-pill">{post.tag}</span>
+						<h3>{post.title}</h3>
+						<p>{post.excerpt}</p>
+					</a>
+					<div class="card-footer">
+						<div class="meta">
+							<span>{post.author}</span>
+							<span>· {formatDate(post.published_at)}</span>
+							<span>· {wordCount(post.body)} words</span>
+							<span>· {readMins(post.body)} min</span>
+						</div>
+						<button type="button" class="btn btn-tiny share-btn" onclick={() => void sharePost(post)}>
+							Share<span class="sr-only"> {post.title}</span>
+						</button>
 					</div>
-				</a>
+				</article>
 			{/each}
 		</section>
 	{/if}
@@ -131,7 +191,7 @@
 		padding: 2rem 1.25rem 3.5rem;
 		display: flex;
 		flex-direction: column;
-		gap: 1.75rem;
+		gap: 1.5rem;
 	}
 	.blog-hero {
 		text-align: center;
@@ -179,19 +239,36 @@
 		padding: 0.55rem 1.2rem;
 		font: inherit;
 	}
+	.share-status {
+		margin: 0;
+		padding: 0.55rem 0.9rem;
+		border-radius: 10px;
+		background: var(--bg-elev);
+		border: 1px solid var(--secondary);
+		color: var(--secondary);
+		font-size: 0.9rem;
+		font-weight: 600;
+	}
 	.featured-card {
 		background: var(--bg-elev);
 		border: 1px solid var(--accent);
 		border-radius: 20px;
-		padding: 2rem;
-		text-decoration: none;
-		color: var(--text);
+		padding: 1.85rem;
 		display: flex;
 		flex-direction: column;
-		gap: 0.65rem;
+		gap: 1rem;
 		box-shadow: var(--shadow);
 	}
-	.featured-card:hover h2 {
+	.card-main {
+		text-decoration: none;
+		color: inherit;
+		display: flex;
+		flex-direction: column;
+		gap: 0.55rem;
+		flex: 1;
+	}
+	.featured-card .card-main:hover h2,
+	.post-card .card-main:hover h3 {
 		color: var(--accent);
 	}
 	.featured-card h2 {
@@ -203,6 +280,7 @@
 		margin: 0;
 		color: var(--text-muted);
 		font-size: 1.02rem;
+		line-height: 1.55;
 		max-width: 72ch;
 	}
 	.tag-pill {
@@ -236,11 +314,9 @@
 		border: 1px solid var(--border);
 		border-radius: 16px;
 		padding: 1.4rem;
-		text-decoration: none;
-		color: var(--text);
 		display: flex;
 		flex-direction: column;
-		gap: 0.55rem;
+		gap: 0.85rem;
 		transition: border-color 0.14s ease, transform 0.12s ease;
 	}
 	.post-card:hover {
@@ -256,12 +332,26 @@
 		margin: 0;
 		color: var(--text-muted);
 		font-size: 0.92rem;
-		flex: 1;
+		line-height: 1.55;
+	}
+	.card-footer {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		flex-wrap: wrap;
+		gap: 0.6rem;
+		padding-top: 0.65rem;
+		border-top: 1px solid var(--border);
 	}
 	.meta {
-		font-size: 0.8rem;
+		font-size: 0.82rem;
 		color: var(--text-muted);
-		margin-top: 0.25rem;
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.35rem;
+	}
+	.share-btn {
+		flex-shrink: 0;
 	}
 	.muted {
 		color: var(--text-muted);
