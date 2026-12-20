@@ -2,11 +2,9 @@
 	import { base } from '$app/paths';
 	import { parseMidiBuffer } from '$lib/midi';
 	import { midiToWestern } from '$lib/parser';
+	import { WESTERN_NOTE_NAMES, convertWesternTokensToSargam, buildStudioShareLink } from '$lib/sargam';
 
-	const WESTERN_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
-	const SARGAM_NAMES = ['Sa', 're', 'Re', 'ga', 'Ga', 'Ma', 'Ma#', 'Pa', 'dha', 'Dha', 'ni', 'Ni'];
 	let fileReqId = 0;
-
 	let fileName = $state('');
 	let bpm = $state(120);
 	let sargamRoot = $state(60); // C4
@@ -15,23 +13,7 @@
 	let errorText = $state('');
 	let statusText = $state('Upload any .mid / .midi file to extract clean Western & Indian Sargam notes.');
 
-	function convertTokenToSargam(token: string, root: number): string {
-		return token.replace(/([A-G])([#b]?)(-?\d+)/g, (_m, letter: string, acc: string, octS: string) => {
-			const basePc: Record<string, number> = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
-			let pc = basePc[letter] ?? 0;
-			if (acc === '#') pc += 1;
-			if (acc === 'b') pc -= 1;
-			const midi = (parseInt(octS, 10) + 1) * 12 + pc;
-			const rel = midi - root;
-			const name = SARGAM_NAMES[((rel % 12) + 12) % 12];
-			const octDiff = Math.floor(rel / 12);
-			if (octDiff < 0) return '.'.repeat(Math.abs(octDiff)) + name;
-			if (octDiff > 0) return name + "'".repeat(octDiff);
-			return name;
-		});
-	}
-
-	const sargamText = $derived(westernText ? convertTokenToSargam(westernText, sargamRoot) : '');
+	const sargamText = $derived(westernText ? convertWesternTokensToSargam(westernText, sargamRoot) : '');
 
 	async function handleFile(e: Event) {
 		const input = e.target as HTMLInputElement;
@@ -87,17 +69,11 @@
 		URL.revokeObjectURL(url);
 	}
 
-	const studioLink = $derived.by(() => {
-		if (!westernText || typeof btoa === 'undefined') return `${base}/studio/`;
-		try {
-			const payload = btoa(
-				unescape(encodeURIComponent(JSON.stringify({ n: westernText, b: bpm, i: 'splendid-grand', t: 0, r: sargamRoot })))
-			);
-			return `${base}/studio/#score=${payload}`;
-		} catch {
-			return `${base}/studio/`;
-		}
-	});
+	const studioLink = $derived(
+		westernText
+			? buildStudioShareLink({ notes: westernText, bpm, instrument: 'splendid-grand', sargamRoot })
+			: `${base}/studio/`
+	);
 </script>
 
 <svelte:head>
@@ -119,7 +95,7 @@
 		<label class="field">
 			<span>Sargam Tonic (Sa)</span>
 			<select bind:value={sargamRoot}>
-				{#each WESTERN_NAMES as name, i (name)}
+				{#each WESTERN_NOTE_NAMES as name, i (name)}
 					<option value={60 + i}>{name}4</option>
 				{/each}
 			</select>

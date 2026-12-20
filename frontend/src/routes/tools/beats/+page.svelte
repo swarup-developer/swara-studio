@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { base } from '$app/paths';
+	import { buildStudioShareLink } from '$lib/sargam';
 
 	const STEPS = 16;
 	const TRACKS = [
@@ -196,21 +197,9 @@
 		}
 	}
 
-	const studioBeatLink = $derived.by(() => {
-		if (typeof btoa === 'undefined') return `${base}/studio/`;
-		try {
-			const payload = btoa(
-				unescape(
-					encodeURIComponent(
-						JSON.stringify({ n: buildPatternText(), b: bpm, i: 'drum-kit', t: 0, r: 60 })
-					)
-				)
-			);
-			return `${base}/studio/#score=${payload}`;
-		} catch {
-			return `${base}/studio/`;
-		}
-	});
+	const studioBeatLink = $derived(
+		buildStudioShareLink({ notes: buildPatternText(), bpm, instrument: 'drum-kit' })
+	);
 
 	$effect(() => {
 		return () => {
