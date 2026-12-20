@@ -168,6 +168,12 @@ test('pasted song notes are auto-detected and converted to playable piano notati
 	assert.equal(numbered.noteCount, 11);
 	assert.deepEqual(parseScore(numbered.text).unknown, []);
 	assert.ok(numbered.text.startsWith('Sa Re Ga Ma'));
+	assert.ok(numbered.text.includes("Sa'"));
+
+	const sargamUpper = analyzePastedNotes("Sa Re Ga Ma Pa Dha Ni Sa'");
+	assert.equal(sargamUpper.kind, 'sargam');
+	assert.equal(sargamUpper.noteCount, 8);
+	assert.ok(sargamUpper.text.includes("Sa'"));
 
 	const deva = analyzePastedNotes('सा रे गा मा | पा धा नि सां');
 	assert.equal(deva.kind, 'sargam');

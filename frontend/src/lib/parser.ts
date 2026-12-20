@@ -335,7 +335,12 @@ export function analyzePastedNotes(input: string): PastedNotesResult {
 	let changed = false;
 
 	const handle = (rawToken: string): string | null => {
-		const t = rawToken.replace(/^["'“”‘’.,;!?]+|["'“”‘’.,;!?]+$/g, '');
+		const hadLeadingQuote = /^["'“”‘’]/.test(rawToken);
+		let t = rawToken.replace(/^["'“”‘’.,;!?]+/, '').replace(/[.,;!?]+$/, '');
+		// Trailing apostrophes are octave marks in Sargam and numbered notes (Sa', 1').
+		// Remove them only when they close a quoted token such as 'Sa'.
+		if (hadLeadingQuote) t = t.replace(/["'“”‘’]+$/, '');
+		else t = t.replace(/["“”]+$/, '');
 		if (!t) return null;
 		if (t === '-' || t === '_' || t === '–' || t === '—') return '-';
 		if (/^rest$/i.test(t)) return '-';
