@@ -1,39 +1,93 @@
-name: Release & Deploy
+name: Deploy to Production
 
 on:
   push:
     branches: [main]
 
-permissions:
-  contents: write
-
 jobs:
-  release:
+  build-and-deploy:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
 
-      - name: Create automatic GitHub Release
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - uses: oven-sh/setup-bun@v2
+
+      - name: Build frontend
+        working-directory: frontend
         run: |
-          TAG="v$(date -u +%Y.%m.%d)-${GITHUB_SHA::7}"
-          git tag "$TAG"
-          git push origin "$TAG"
-          gh release create "$TAG" --title "Swara Studio $TAG" --generate-notes
+          bun install --frozen-lockfile || bun install
+          bun run check
+          BASE_PATH="" bun run build
 
-      - name: Deploy to production (if DEPLOY_SSH_KEY secret is configured)
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry & build
+        uses: Swatinem/rust-cache@v2
+
+      - name: Test & build Rust server binary
+        run: |
+          cargo test --features server
+          cargo build --release --features server
+
+      - name: Upload compiled build and restart server
         env:
           DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
         run: |
           if [ -z "$DEPLOY_SSH_KEY" ]; then
-            echo "DEPLOY_SSH_KEY secret not set yet; skipping server deploy."
+            echo "DEPLOY_SSH_KEY secret is not configured. Skipping remote upload."
             exit 0
           fi
           mkdir -p ~/.ssh
           printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/id_ed25519
           chmod 600 ~/.ssh/id_ed25519
           ssh-keyscan -H server.swarupbaral.in >> ~/.ssh/known_hosts
-          bash deploy/server-build.sh
+
+          HOST="titanium@server.swarupbaral.in"
+          STAGE='$HOME/.swara-gh-deploy'
+          ssh -i ~/.ssh/id_ed25519 "$HOST" "mkdir -p $STAGE/frontend/build $HOME/swara-studio/target/release"
+
+          rsync -az --delete -e "ssh -i ~/.ssh/id_ed25519" \
+            --exclude=samples \
+            frontend/build/ "$HOST:.swara-gh-deploy/frontend/build/"
+          scp -i ~/.ssh/id_ed25519 target/release/swara-server "$HOST:.swara-gh-deploy/swara-server"
+
+          ssh -i ~/.ssh/id_ed25519 "$HOST" 'bash -s' <<'REMOTE'
+          set -Eeuo pipefail
+          live="$HOME/swara-studio"
+          stage="$HOME/.swara-gh-deploy"
+          backup="$HOME/.swara-rollback-$(date +%Y%m%d-%H%M%S)"
+          mkdir -p "$backup" "$live/target/release" "$live/frontend"
+
+          sudo -n systemctl stop swara-studio
+          rollback() {
+            echo "Deploy failed; restoring previous build." >&2
+            [[ -e "$backup/swara-server" ]] && cp -a "$backup/swara-server" "$live/target/release/swara-server"
+            [[ -d "$backup/build" ]] && rm -rf "$live/frontend/build" && mv "$backup/build" "$live/frontend/build"
+            sudo -n systemctl restart swara-studio || true
+          }
+          trap 'rollback' ERR
+
+          [[ -e "$live/target/release/swara-server" ]] && cp -a "$live/target/release/swara-server" "$backup/"
+          [[ -d "$live/frontend/build" ]] && mv "$live/frontend/build" "$backup/build"
+
+          # Preserve existing local piano/sitar recordings across frontend deploys
+          if [[ -d "$backup/build/samples" ]]; then
+            cp -a "$backup/build/samples" "$stage/frontend/build/samples"
+          elif [[ -d "$live/frontend/static/samples" ]]; then
+            cp -a "$live/frontend/static/samples" "$stage/frontend/build/samples"
+          fi
+
+          cp -a "$stage/swara-server" "$live/target/release/swara-server.new"
+          mv -f "$live/target/release/swara-server.new" "$live/target/release/swara-server"
+          mv "$stage/frontend/build" "$live/frontend/build"
+
+          sudo -n systemctl start swara-studio
+          for i in {1..20}; do
+            curl --fail --silent --max-time 3 http://127.0.0.1:8095/api/health && break
+            [[ "$i" == 20 ]] && false
+            sleep 1
+          done
+          curl --fail --silent --max-time 15 https://studio.swarupbaral.in/api/health
+          trap - ERR
+          echo "Auto-deploy complete: https://studio.swarupbaral.in/"
+          REMOTE
