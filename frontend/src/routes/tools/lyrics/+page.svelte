@@ -16,8 +16,15 @@
 	let errorText = $state('');
 	let statusText = $state('');
 	let results = $state<LyricTrack[]>([]);
+	let suggestions = $state<LyricTrack[]>([]);
+	let showSuggestions = $state(false);
 	let selected = $state<LyricTrack | null>(null);
 	let viewMode = $state<'plain' | 'synced'>('plain');
+	let syncedOnly = $state(false);
+	let lyricFilter = $state('');
+	let debounceTimer: ReturnType<typeof setTimeout> | undefined;
+
+	const QUICK_SEARCHES = ['Tum Hi Ho', 'Kesariya', 'Coldplay Yellow', 'Blinding Lights', 'Perfect Ed Sheeran'];
 
 	function formatDuration(sec?: number): string {
 		if (!sec || sec <= 0) return '';
@@ -25,6 +32,10 @@
 		const s = Math.floor(sec % 60);
 		return `${m}:${String(s).padStart(2, '0')}`;
 	}
+
+	const filteredResults = $derived(
+		syncedOnly ? results.filter((t) => Boolean(t.syncedLyrics)) : results
+	);
 
 	const activeText = $derived(
 		selected
@@ -34,13 +45,53 @@
 			: ''
 	);
 
-	async function searchLyrics(e: SubmitEvent) {
-		e.preventDefault();
+	const displayedLines = $derived.by(() => {
+		const lines = activeText.split('\n');
+		const needle = lyricFilter.trim().toLowerCase();
+		if (!needle) return lines;
+		return lines.filter((line) => line.toLowerCase().includes(needle));
+	});
+
+	const wordCount = $derived(
+		activeText
+			.trim()
+			.split(/\s+/)
+			.filter(Boolean).length
+	);
+
+	function onQueryInput() {
+		clearTimeout(debounceTimer);
 		const q = query.trim();
+		if (q.length < 3) {
+			suggestions = [];
+			showSuggestions = false;
+			return;
+		}
+		debounceTimer = setTimeout(async () => {
+			try {
+				const res = await fetch(`https://lrclib.net/api/search?q=${encodeURIComponent(q)}`);
+				if (!res.ok) return;
+				const data = (await res.json()) as LyricTrack[];
+				suggestions = (Array.isArray(data) ? data : [])
+					.filter((t) => Boolean(t.plainLyrics || t.syncedLyrics))
+					.slice(0, 6);
+				showSuggestions = suggestions.length > 0;
+			} catch {
+				suggestions = [];
+				showSuggestions = false;
+			}
+		}, 300);
+	}
+
+	async function runSearch(searchTerm: string) {
+		const q = searchTerm.trim();
 		if (q.length < 2) return;
+		query = q;
+		showSuggestions = false;
 		loading = true;
 		errorText = '';
 		statusText = '';
+		lyricFilter = '';
 		results = [];
 		selected = null;
 		try {
@@ -63,6 +114,21 @@
 		} finally {
 			loading = false;
 		}
+	}
+
+	function selectSuggestion(track: LyricTrack) {
+		showSuggestions = false;
+		query = `${track.trackName} ${track.artistName}`;
+		results = [track, ...suggestions.filter((s) => s.id !== track.id)];
+		selected = track;
+		viewMode = track.plainLyrics ? 'plain' : 'synced';
+		lyricFilter = '';
+		statusText = `Loaded "${track.trackName}" by ${track.artistName}.`;
+	}
+
+	async function searchLyrics(e: SubmitEvent) {
+		e.preventDefault();
+		await runSearch(query);
 	}
 
 	async function copyLyrics() {
@@ -99,33 +165,66 @@
 		<a class="back-link" href={`${base}/tools/`}>← Back to Tools</a>
 		<h1>Lyrics Finder</h1>
 		<p class="lead">
-			Search plain and time-synced (<code>.lrc</code>) song lyrics powered by the free open
-			<strong>LRCLIB</strong> catalog.
+			Search plain and time-synced (<code>.lrc</code>) song lyrics with instant suggestions, line
+			filtering, copy, and download — powered by <strong>LRCLIB</strong>.
 		</p>
 	</header>
 
-	<form class="search-bar" onsubmit={searchLyrics}>
-		<label for="lyrics-q" class="sr-only">Search song title or artist</label>
-		<input
-			id="lyrics-q"
-			type="search"
-			required
-			minlength="2"
-			bind:value={query}
-			placeholder="Search song title or artist (e.g., Tum Hi Ho, Coldplay Yellow)..."
-		/>
-		<button type="submit" class="btn btn-primary" disabled={loading}>
-			{loading ? 'Searching...' : 'Search Lyrics'}
-		</button>
+	<form class="search-wrap" onsubmit={searchLyrics}>
+		<div class="search-bar">
+			<label for="lyrics-q" class="sr-only">Search song title or artist</label>
+			<input
+				id="lyrics-q"
+				type="search"
+				required
+				minlength="2"
+				bind:value={query}
+				oninput={onQueryInput}
+				onfocus={() => { if (suggestions.length > 0) showSuggestions = true; }}
+				placeholder="Search song title or artist (e.g., Tum Hi Ho, Coldplay Yellow)..."
+				autocomplete="off"
+			/>
+			<button type="submit" class="btn btn-primary" disabled={loading}>
+				{loading ? 'Searching...' : 'Search Lyrics'}
+			</button>
+		</div>
+
+		{#if showSuggestions && suggestions.length > 0}
+			<ul class="suggestions" role="listbox" aria-label="Search suggestions">
+				{#each suggestions as s (s.id)}
+					<li>
+						<button type="button" onclick={() => selectSuggestion(s)}>
+							<span><strong>{s.trackName}</strong> — {s.artistName}</span>
+							{#if s.syncedLyrics}<span class="pill">LRC</span>{/if}
+						</button>
+					</li>
+				{/each}
+			</ul>
+		{/if}
 	</form>
+
+	<div class="quick-chips" aria-label="Quick search examples">
+		<span class="chip-label">Try:</span>
+		{#each QUICK_SEARCHES as sample (sample)}
+			<button type="button" class="chip" onclick={() => void runSearch(sample)}>{sample}</button>
+		{/each}
+	</div>
 
 	{#if statusText}<p class="msg ok" role="status">{statusText}</p>{/if}
 	{#if errorText}<p class="msg err" role="alert">{errorText}</p>{/if}
 
 	{#if results.length > 0}
+		<div class="results-toolbar">
+			<label class="toggle-synced">
+				<input type="checkbox" bind:checked={syncedOnly} />
+				<span>Synced LRC only ({results.filter((t) => Boolean(t.syncedLyrics)).length})</span>
+			</label>
+			<small class="muted">Showing {filteredResults.length} of {results.length} results</small>
+		</div>
+
 		<div class="lyrics-grid">
 			<section class="results-col" aria-label="Search results">
-				{#each results as t (t.id)}
+				{#each filteredResults as t (t.id)}
 					<button
 						type="button"
 						class="result-row"
@@ -133,6 +232,7 @@
 						onclick={() => {
 							selected = t;
 							viewMode = t.plainLyrics ? 'plain' : 'synced';
+							lyricFilter = '';
 						}}
 					>
 						<strong>{t.trackName}</strong>
@@ -142,6 +242,8 @@
 							{#if t.syncedLyrics}<span class="pill">Synced LRC</span>{/if}
 						</div>
 					</button>
+				{:else}
+					<p class="muted">No synced tracks in this result set. Uncheck "Synced LRC only" to view all.</p>
 				{/each}
 			</section>
 
@@ -150,7 +252,11 @@
 					<div class="viewer-head">
 						<div>
 							<h2>{selected.trackName}</h2>
-							<p class="muted">{selected.artistName}</p>
+							<p class="muted">
+								{selected.artistName}
+								{#if selected.duration} • {formatDuration(selected.duration)}{/if}
+								• {wordCount} words
+							</p>
 						</div>
 						<div class="viewer-actions">
 							{#if selected.plainLyrics && selected.syncedLyrics}
@@ -168,7 +274,16 @@
 							</button>
 						</div>
 					</div>
-					<pre class="lyrics-body">{activeText}</pre>
+
+					<input
+						type="search"
+						class="lyric-filter"
+						bind:value={lyricFilter}
+						placeholder="Filter lines inside these lyrics..."
+						aria-label="Filter lines inside lyrics"
+					/>
+
+					<pre class="lyrics-body">{displayedLines.join('\n') || 'No lines match your filter.'}</pre>
 				{/if}
 			</section>
 		</div>
@@ -182,7 +297,7 @@
 		padding: 2rem 1.25rem 3.5rem;
 		display: flex;
 		flex-direction: column;
-		gap: 1.25rem;
+		gap: 1.1rem;
 	}
 	.back-link {
 		color: var(--accent);
@@ -197,6 +312,12 @@
 		margin: 0;
 		color: var(--text-muted);
 	}
+	.search-wrap {
+		position: relative;
+		display: flex;
+		flex-direction: column;
+		gap: 0.35rem;
+	}
 	.search-bar {
 		display: flex;
 		flex-wrap: wrap;
@@ -205,6 +326,70 @@
 	.search-bar input {
 		flex: 1;
 		min-width: 240px;
+	}
+	.suggestions {
+		list-style: none;
+		margin: 0;
+		padding: 0.3rem;
+		background: var(--bg-panel);
+		border: 1px solid var(--border);
+		border-radius: 12px;
+		display: flex;
+		flex-direction: column;
+		gap: 0.2rem;
+	}
+	.suggestions button {
+		width: 100%;
+		display: flex;
+		justify-content: space-between;
+		align-items: center;
+		gap: 0.75rem;
+		text-align: left;
+		padding: 0.55rem 0.75rem;
+		border: 0;
+		border-radius: 8px;
+		background: transparent;
+		color: var(--text);
+		cursor: pointer;
+	}
+	.suggestions button:hover {
+		background: var(--bg-input);
+	}
+	.quick-chips {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 0.45rem;
+	}
+	.chip-label {
+		font-size: 0.85rem;
+		color: var(--text-muted);
+	}
+	.chip {
+		padding: 0.3rem 0.7rem;
+		border-radius: 999px;
+		border: 1px solid var(--border);
+		background: var(--bg-input);
+		color: var(--text);
+		font-size: 0.84rem;
+		cursor: pointer;
+	}
+	.chip:hover {
+		border-color: var(--accent);
+	}
+	.results-toolbar {
+		display: flex;
+		flex-wrap: wrap;
+		justify-content: space-between;
+		align-items: center;
+		gap: 0.75rem;
+	}
+	.toggle-synced {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.45rem;
+		cursor: pointer;
+		font-size: 0.9rem;
 	}
 	.msg {
 		margin: 0;
@@ -276,7 +461,7 @@
 		padding: 1.35rem;
 		display: flex;
 		flex-direction: column;
-		gap: 1rem;
+		gap: 0.85rem;
 	}
 	.viewer-head {
 		display: flex;
@@ -295,6 +480,9 @@
 		display: flex;
 		flex-wrap: wrap;
 		gap: 0.5rem;
+	}
+	.lyric-filter {
+		width: 100%;
 	}
 	.lyrics-body {
 		margin: 0;
