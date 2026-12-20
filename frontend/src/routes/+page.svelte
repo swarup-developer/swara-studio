@@ -180,7 +180,7 @@
 			<div class="track">
 				<span id="demo-title">Midnight Grand</span>
 				<span class="length">
-					Yamaha C5 · {#if playback === 'playing'}{Math.floor(progress * duration)} / {/if}{Math.round(duration)}s
+					Yamaha C5 · {playback === 'playing' ? `${Math.floor(progress * duration)} / ` : ''}{Math.round(duration)}s
 				</span>
 				<div class="rail" aria-hidden="true"><div style:width={`${progress * 100}%`}></div></div>
 			</div>
@@ -372,7 +372,7 @@
 		width: fit-content;
 		max-width: 100%;
 		margin: 0 auto;
-		padding: 0.7rem 1.35rem 0.7rem 0.7rem;
+		padding: 0.6rem 1.35rem 0.6rem 0.6rem;
 		background: var(--bg-elev);
 		border: 1px solid var(--border);
 		border-radius: 999px;
@@ -381,7 +381,7 @@
 		align-items: center;
 		justify-content: center;
 		gap: 1.1rem;
-		flex-wrap: wrap;
+		flex-wrap: nowrap;
 	}
 	.player-btn {
 		display: inline-flex;
@@ -393,15 +393,18 @@
 		padding: 0.6rem 1.15rem;
 		border-radius: 999px;
 		border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+		flex-shrink: 0;
+		white-space: nowrap;
 	}
 	.track {
-		min-width: min(11rem, 100%);
+		min-width: 12rem;
 		font-variant-numeric: tabular-nums;
 		display: grid;
 		gap: 0.14rem;
 		font-size: 0.94rem;
 		font-weight: 650;
 		text-align: left;
+		white-space: nowrap;
 	}
 	.length {
 		color: var(--text-muted);
@@ -495,8 +498,8 @@
 	}
 	.notation-grid {
 		display: grid;
-		grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
-		gap: 1rem;
+		grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+		gap: 1.1rem;
 	}
 	.card {
 		background: var(--bg-elev);
@@ -523,7 +526,7 @@
 	}
 	.notation-card pre {
 		margin: 0.15rem 0;
-		padding: 0.65rem 0.8rem;
+		padding: 0.7rem 0.85rem;
 		background: var(--bg-input);
 		border: 1px solid var(--border);
 		border-radius: 10px;
@@ -533,8 +536,10 @@
 		background: transparent;
 		border: 0;
 		padding: 0;
-		font-size: 0.88rem;
+		font-size: 0.9rem;
 		color: var(--accent-strong);
+		white-space: pre-wrap;
+		word-break: break-word;
 	}
 	.step-num {
 		width: 1.9rem;
@@ -553,7 +558,7 @@
 		display: flex;
 		flex-direction: column;
 		gap: 0.75rem;
-		max-width: 52rem;
+		width: 100%;
 	}
 	.faq-item {
 		background: var(--bg-elev);
@@ -616,9 +621,11 @@
 			border-radius: 1.4rem;
 			padding: 0.95rem;
 			flex-direction: column;
+			flex-wrap: wrap;
 			gap: 0.7rem;
 		}
 		.track {
+			min-width: 0;
 			text-align: center;
 		}
 	}

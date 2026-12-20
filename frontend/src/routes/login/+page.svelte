@@ -161,7 +161,7 @@
 <main class="auth-shell">
 	<section class="auth-card" aria-labelledby="auth-title">
 		<div class="brand-row">
-			<span class="brand-mark" aria-hidden="true">♪</span>
+			<img class="brand-logo" src={`${base}/logo-192.png`} alt="" width="44" height="44" />
 			<div>
 				<h1 id="auth-title">Swara Studio</h1>
 				<p>{mode === 'login' ? 'Sign in to access your music studio' : 'Create your free account'}</p>
@@ -276,6 +276,14 @@
 		align-items: center;
 		gap: 0.75rem;
 	}
+	.brand-logo {
+		width: 44px;
+		height: 44px;
+		border-radius: 11px;
+		object-fit: cover;
+		flex-shrink: 0;
+		border: 1px solid var(--border);
+	}
 	.brand-row h1 {
 		margin: 0;
 		font-size: 1.45rem;
@@ -304,7 +312,7 @@
 		cursor: pointer;
 	}
 	.mode-tabs button.active {
-		background: var(--bg-panel);
+		background: var(--bg-elev);
 		color: var(--text);
 		box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
 	}
