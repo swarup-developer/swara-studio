@@ -43,6 +43,7 @@
 			noteCount = parsed.events.length;
 			statusText = `Extracted ${noteCount} note events from "${file.name}" (${bpm} BPM).`;
 		} catch (err) {
+			if (reqId !== fileReqId) return;
 			errorText = err instanceof Error ? err.message : 'Could not parse MIDI file.';
 			westernText = '';
 			noteCount = 0;

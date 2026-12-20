@@ -222,11 +222,11 @@ export function eventsToNotationText(events: NoteEvent[]): string {
 	const tokens: string[] = [];
 	let cursor = 0;
 	for (const ev of events) {
-		const gap = Number((ev.startBeat - cursor).toFixed(3));
-		if (gap > 0.005) {
+		const gap = Number((ev.startBeat - cursor).toFixed(4));
+		if (gap > 0.0005) {
 			tokens.push(gap === 1 ? '-' : `-:${gap}`);
 		}
-		const dur = Number(ev.durationBeats.toFixed(3));
+		const dur = Number(ev.durationBeats.toFixed(4));
 		const body = ev.midi.length > 1 ? `[${ev.midi.map(midiToWestern).join(' ')}]` : midiToWestern(ev.midi[0]);
 		tokens.push(dur === 1 ? body : `${body}:${dur}`);
 		cursor = ev.startBeat + ev.durationBeats;

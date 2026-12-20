@@ -202,6 +202,20 @@
 	);
 
 	$effect(() => {
+		if (!playing) return;
+		clearInterval(timer);
+		const stepMs = (60 / bpm / 4) * 1000;
+		timer = setInterval(() => {
+			const next = (currentStep + 1) % STEPS;
+			currentStep = next;
+			TRACKS.forEach((tr, r) => {
+				if (grid[r][next]) triggerDrum(tr.id);
+			});
+		}, stepMs);
+		return () => clearInterval(timer);
+	});
+
+	$effect(() => {
 		return () => {
 			clearInterval(timer);
 			void audioCtx?.close();

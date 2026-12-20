@@ -65,6 +65,7 @@
 		clearTimeout(debounceTimer);
 		const q = query.trim();
 		if (q.length < 3) {
+			suggestReqId++;
 			suggestions = [];
 			showSuggestions = false;
 			return;

@@ -70,6 +70,7 @@
 	async function selectLead(l: Lead) {
 		const reqId = ++notesReqId;
 		selected = l;
+		notes = [];
 		replySubject = l.subject.startsWith('Re:') ? l.subject : `Re: ${l.subject}`;
 		replyBody = '';
 		newNote = '';
