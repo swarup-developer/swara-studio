@@ -44,6 +44,7 @@
 		document.documentElement.dataset.scale = scale;
 		localStorage.setItem('swara-theme', theme);
 		localStorage.setItem('swara-scale', scale);
+		window.dispatchEvent(new Event('swara-appearance-changed'));
 		statusText = 'Display settings saved.';
 	}
 

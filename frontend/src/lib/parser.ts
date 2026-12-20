@@ -254,6 +254,142 @@ export function eventsToNotationText(events: NoteEvent[], totalBeats = 0): strin
 	return tokens.join(' ');
 }
 
+export type PastedNotationKind = 'western' | 'sargam' | 'numbered' | 'drum' | 'empty';
+
+export interface PastedNotesResult {
+	text: string;
+	kind: PastedNotationKind;
+	bpm?: number;
+	noteCount: number;
+	converted: boolean;
+}
+
+const DEVANAGARI_SARGAM: Record<string, string> = {
+	'सा': 'Sa', 'रे': 'Re', 'ग': 'Ga', 'गा': 'Ga', 'म': 'Ma', 'मा': 'Ma',
+	'प': 'Pa', 'पा': 'Pa', 'ध': 'Dha', 'धा': 'Dha', 'नि': 'Ni', 'नी': 'Ni'
+};
+const NUMBER_TO_SARGAM = ['Sa', 'Re', 'Ga', 'Ma', 'Pa', 'Dha', 'Ni'];
+const NUMBER_SHARP_SARGAM = ['re', 'Ga', 'Ma', 'Ma#', 'dha', 'Ni', 'Sa'];
+const PASTED_METADATA_LINE = /^\s*(title|song|movie|film|singer|artist|album|bpm|tempo|key|scale|track|notes?)\s*[:=\-–]/i;
+
+function extractBpm(text: string): number | undefined {
+	const match = text.match(/\b(?:bpm|tempo)\s*[:=]?\s*(\d{2,3})\b/i) ?? text.match(/\b(\d{2,3})\s*bpm\b/i);
+	if (!match) return undefined;
+	const value = Number(match[1]);
+	return value >= 40 && value <= 240 ? value : undefined;
+}
+
+function pastedTokens(text: string): string[] {
+	const tokens: string[] = [];
+	let i = 0;
+	const isSep = (c: string) => /\s/.test(c) || c === ',' || c === ';' || c === '|' || c === '।' || c === '→' || c === '/' || c === '(' || c === ')';
+	while (i < text.length) {
+		const c = text[i];
+		if (isSep(c)) { i++; continue; }
+		if (c === '[') {
+			let tok = '[';
+			i++;
+			while (i < text.length && text[i] !== ']') { tok += text[i]; i++; }
+			if (i < text.length) { tok += ']'; i++; }
+			if (text[i] === ':') {
+				while (i < text.length && !isSep(text[i])) { tok += text[i]; i++; }
+			}
+			tokens.push(tok);
+			continue;
+		}
+		let tok = '';
+		while (i < text.length && !isSep(text[i]) && text[i] !== '[' && text[i] !== ']') { tok += text[i]; i++; }
+		if (tok) tokens.push(tok);
+	}
+	return tokens;
+}
+
+function convertNumberBase(base: string): string | null {
+	const m = base.match(/^([.．_]*)([#]?)([1-7])([#]?)(['’^]*)$/);
+	if (!m) return null;
+	const lower = m[1].replace(/[．_]/g, '.');
+	const upper = m[5].replace(/[’^]/g, "'");
+	const idx = Number(m[3]) - 1;
+	const sharp = (m[2] || m[4]) === '#';
+	if (sharp && idx === 6) return `${lower}Sa'${upper}`;
+	const name = sharp ? NUMBER_SHARP_SARGAM[idx] : NUMBER_TO_SARGAM[idx];
+	return `${lower}${name}${upper}`;
+}
+
+/**
+ * Clean and auto-detect pasted song notes (Western, Sargam, Devanagari or 1-7 numbers)
+ * and convert them into playable Studio notation. Non-note text is ignored.
+ */
+export function analyzePastedNotes(input: string): PastedNotesResult {
+	const source = input ?? '';
+	const drum = source.match(/^\/\/ Drum Pattern \((\d+) BPM\)/);
+	if (drum) {
+		const value = Number(drum[1]);
+		return { text: source, kind: 'drum', bpm: value >= 40 && value <= 240 ? value : undefined, noteCount: 0, converted: false };
+	}
+	const bpm = extractBpm(source);
+	let sawNumber = false;
+	let sawDevanagari = false;
+	let sargamCount = 0;
+	let westernCount = 0;
+	let changed = false;
+
+	const handle = (rawToken: string): string | null => {
+		const t = rawToken.replace(/^["'“”‘’.,;!?]+|["'“”‘’.,;!?]+$/g, '');
+		if (!t) return null;
+		if (t === '-' || t === '_' || t === '–' || t === '—') return '-';
+		if (/^rest$/i.test(t)) return '-';
+		if (t.startsWith('@')) return /^@\d+(\.\d+)?$/.test(t) ? t : null;
+		if (t.startsWith('!')) return /^!\d*\.?\d+$/.test(t) ? t : null;
+		let base = t;
+		let duration = '';
+		const colon = t.lastIndexOf(':');
+		if (colon > 0) {
+			const d = t.slice(colon + 1);
+			if (!/^\d*\.?\d+$/.test(d)) return null;
+			base = t.slice(0, colon);
+			duration = `:${d}`;
+		}
+		if (base.startsWith('[') && base.endsWith(']')) {
+			const inner = base.slice(1, -1).trim().split(/\s+/).filter(Boolean);
+			const parts = inner.map(handle).filter((x): x is string => !!x);
+			if (!parts.length) return null;
+			return `[${parts.join(' ')}]${duration}`;
+		}
+		const deva = DEVANAGARI_SARGAM[base];
+		if (deva) { sawDevanagari = true; changed = true; return deva + duration; }
+		const numbered = convertNumberBase(base);
+		if (numbered) { sawNumber = true; changed = true; return numbered + duration; }
+		const western = parseWestern(base) !== null;
+		const sargam = parseSargam(base) !== null;
+		if (western) { westernCount++; return base + duration; }
+		if (sargam) { sargamCount++; return base + duration; }
+		return null;
+	};
+
+	const out: string[] = [];
+	for (const line of source.split(/\r?\n/)) {
+		if (PASTED_METADATA_LINE.test(line)) continue;
+		const code = line.replace(/\/\/.*$/, '');
+		if (!code.trim()) continue;
+		for (const token of pastedTokens(code)) {
+			const converted = handle(token);
+			if (converted) out.push(converted);
+		}
+	}
+	const text = out.join(' ');
+	const noteCount = parseScore(text).events.length;
+	let kind: PastedNotationKind = 'empty';
+	if (noteCount > 0) {
+		if (sawNumber) kind = 'numbered';
+		else if (sawDevanagari) kind = 'sargam';
+		else if (sargamCount > westernCount) kind = 'sargam';
+		else if (westernCount > 0) kind = 'western';
+		else kind = 'sargam';
+	}
+	return { text, kind, bpm, noteCount, converted: changed };
+}
+
 export const DEMO_PRESETS: Record<string, DemoPreset> = {
 	'morning-raag': {
 		bpm: 96,
@@ -291,5 +427,21 @@ Pa:1.5 Dha:0.5 Pa:1 Ga:1 | Re:1 Ga:1 Sa:2
 .Ni:1 Sa:1 Re:1 Ga:1 | Ma:1.5 Ga:0.5 Re:2
 Ga:1 Pa:1 Dha:1 Sa':2 | Ni:1 Dha:1 Pa:2
 Ma:1 Ga:1 Re:1 Sa:3`
+	},
+	'bollywood-masti': {
+		bpm: 118,
+		instrument: 'splendid-grand',
+		notes: `# Original Bollywood Masti (Sargam Piano)
+Sa:0.5 Sa:0.5 Re:0.5 Ga:0.5 Ga:0.5 Ma:0.5 Ga:1 | Pa:0.5 Pa:0.5 Ma:0.5 Ga:0.5 Re:0.5 Ga:0.5 Re:1
+.Ni:0.5 .Ni:0.5 Sa:0.5 Re:0.5 Ga:0.5 Re:0.5 Sa:1 | Ga:0.5 Ma:0.5 Pa:0.5 Ma:0.5 Ga:0.5 Re:0.5 Sa:2`
+	},
+	'hollywood-theme': {
+		bpm: 92,
+		instrument: 'acoustic-grand',
+		notes: `# Original Cinematic Theme (Piano)
+[C3 G3 C4]:2 E4:1 D4:1 | [A2 E3 A3]:2 C4:1 B3:1
+[F2 C3 F3]:2 A3:1 G3:1 | [G2 D3 G3]:1 B3:1 D4:1 G4:1
+[C3 G3 E4]:2 D4:1 C4:1 | [A2 E3 C4]:2 B3:1 A3:1
+[F2 C3 A3]:1 G3:1 A3:1 B3:1 | [C3 G3 C4]:4`
 	}
 };

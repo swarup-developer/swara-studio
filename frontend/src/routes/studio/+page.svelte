@@ -16,6 +16,7 @@
 		midiToWestern,
 		midiToSargam,
 		eventsToNotationText,
+		analyzePastedNotes,
 		DEMO_PRESETS
 	} from '$lib/parser';
 	import { exportEventsToMidi, parseMidiBuffer, parseMusicXmlText } from '$lib/midi';
@@ -29,6 +30,8 @@
 	const DEMO_ITEMS = [
 		{ id: 'morning-raag', label: 'Morning Raag (Sargam)' },
 		{ id: 'midnight-grand', label: 'Midnight Grand (Piano)' },
+		{ id: 'bollywood-masti', label: 'Bollywood Masti (Sargam Piano)' },
+		{ id: 'hollywood-theme', label: 'Cinematic Theme (Piano)' },
 		{ id: 'acoustic-breeze', label: 'Acoustic Breeze (Guitar)' },
 		{ id: 'bansuri-calm', label: 'Evening Flute (Bansuri)' }
 	];
@@ -234,16 +237,18 @@
 		announce(`Loaded ${key.replace('-', ' ')} melody. Press Play to listen.`);
 	}
 
-	async function ensureInstrumentLoaded(): Promise<boolean> {
-		audio.ensureContext();
+	function ensureInstrumentReady(): boolean {
+		const ctx = audio.ensureContext();
+		void ctx.resume();
 		if (audio.currentId !== instrumentId || !audio.hasLoaded(instrumentId)) {
-			await audio.selectInstrument(instrumentId, true);
+			// Load recorded samples in the background; playback starts at once with the built-in piano tone.
+			void audio.selectInstrument(instrumentId);
 		}
-		return audio.hasLoaded(instrumentId);
+		return true;
 	}
 
 	async function handlePlayKey(midi: number) {
-		if (!await ensureInstrumentLoaded()) return;
+		if (!ensureInstrumentReady()) return;
 		audio.playNote(midi, { duration: 0.75, velocity: 0.85 });
 		highlightNote(midi, 650);
 		nowPlaying = `${midiToWestern(midi)} (${midiToSargam(midi, sargamRootMidi)})`;
@@ -255,7 +260,7 @@
 		stepIndex = idx;
 		const secPerBeat = 60 / bpm;
 		const dur = ev.durationBeats * secPerBeat;
-		const playAudio = audibleScrub && await ensureInstrumentLoaded();
+		const playAudio = audibleScrub && ensureInstrumentReady();
 		if (stepIndex !== idx || parsed.events[idx] !== ev) return;
 		if (playAudio) {
 			for (const m of ev.midi) {
@@ -314,7 +319,6 @@
 	}
 
 	async function togglePlayPause() {
-		if (preparing) return;
 		if (playing) {
 			playing = false;
 			paused = true;
@@ -331,14 +335,12 @@
 		}
 		let ctx: AudioContext;
 		const generation = ++playGeneration;
-		preparing = true;
-		processStatus = "Loading recorded samples...";
+		preparing = false;
 		try {
 			ctx = audio.ensureContext();
-			if (!await ensureInstrumentLoaded()) { if (generation === playGeneration) processStatus = "Recorded samples unavailable. Retry playback."; return; }
-			await ctx.resume();
+			void ctx.resume();
+			ensureInstrumentReady();
 		} catch { if (generation === playGeneration) processStatus = "Unable to start audio. Please retry."; return; }
-		finally { if (generation === playGeneration) preparing = false; }
 		if (generation !== playGeneration) return;
 		seekToBeat(currentBeat >= parsed.totalBeats ? 0 : currentBeat);
 		paused = false;
@@ -435,6 +437,44 @@
 			scheduledTimeouts.add(rowTid);
 
 			nextEventIdx += 1;
+		}
+	}
+
+	function applyPastedSong(raw: string): void {
+		const result = analyzePastedNotes(raw);
+		if (result.kind === 'drum') {
+			if (result.bpm) bpm = result.bpm;
+			void selectInstrument('drum-kit');
+			return;
+		}
+		if (result.kind === 'empty' || result.noteCount === 0) {
+			announce('No playable notes found in the pasted text. Paste Western (C4 D4), Sargam (Sa Re Ga) or numbered (1 2 3) notes.');
+			return;
+		}
+		stopPlayback();
+		detachProject();
+		notes = result.text;
+		if (result.bpm) bpm = result.bpm;
+		scoreRevision++;
+		importRequest++;
+		processedReady = false;
+		processedMidiBlob = null;
+		if (instrumentId !== 'splendid-grand') {
+			instrumentId = 'splendid-grand';
+			void audio.selectInstrument('splendid-grand');
+		}
+		const label = result.kind === 'numbered' ? 'numbered (1-7)' : result.kind === 'sargam' ? 'Indian Sargam' : 'Western';
+		processStatus = `Detected ${label} notes (${result.noteCount} notes${result.bpm ? `, ${result.bpm} BPM` : ''}) — converted to piano. Press Play to listen.`;
+		announce(processStatus);
+	}
+
+	async function pasteFromClipboard(): Promise<void> {
+		try {
+			const text = await navigator.clipboard.readText();
+			applyPastedSong(text);
+		} catch {
+			announce('Clipboard access was blocked. Click the notes editor and press Ctrl+V to paste.');
+			document.getElementById('note-input')?.focus();
 		}
 	}
 
@@ -754,6 +794,8 @@
 				if (id) untrack(() => void openProject(id));
 			}
 			hydrated = true;
+			// Preload the piano recordings in the background so the first Play starts instantly.
+			void audio.selectInstrument(instrumentId);
 		}
 
 		const themeObserver = new MutationObserver(() => {
@@ -839,7 +881,7 @@
 			</button>
 
 			<button type="button" class="btn btn-primary" disabled={preparing} onclick={() => void togglePlayPause()}>
-					{preparing ? 'Loading recordings...' : playing ? 'Pause' : paused ? 'Resume' : 'Process & Play'}
+					{preparing ? 'Loading recordings...' : playing ? 'Pause' : paused ? 'Resume' : 'Play'}
 				</button>
 				<button type="button" class="btn" onclick={stopPlayback}>Stop</button>
 				{#if processedReady}
@@ -980,11 +1022,23 @@
 				</div>
 
 				<label for="note-input">Musical notes editor</label>
+				<div class="paste-row">
+					<button type="button" class="btn btn-secondary" onclick={() => void pasteFromClipboard()}>
+						Paste Any Song Notes → Piano
+					</button>
+					<span class="parse-summary">Paste Western (C4 D4), Sargam (Sa Re Ga), Hindi swaras or numbers (1 2 3). Swara detects the notes and converts them to piano.</span>
+				</div>
 				<textarea id="note-input" rows="7" spellcheck="false" bind:value={notes} oninput={() => { scoreRevision++; importRequest++; }} onpaste={(e) => {
-					const match = e.clipboardData?.getData('text/plain').match(/^\/\/ Drum Pattern \((\d+) BPM\)/);
-					if (match) {
-						bpm = Math.max(40, Math.min(240, Number(match[1])));
+					const raw = e.clipboardData?.getData('text/plain') ?? '';
+					const result = analyzePastedNotes(raw);
+					if (result.kind === 'drum') {
+						if (result.bpm) bpm = result.bpm;
 						void selectInstrument('drum-kit');
+						return;
+					}
+					if (result.kind !== 'empty' && result.noteCount >= 4) {
+						e.preventDefault();
+						applyPastedSong(raw);
 					}
 				}}></textarea>
 
@@ -1014,7 +1068,7 @@
 						</button>
 						{#if processedReady}
 							<button type="button" class="btn btn-primary" onclick={() => void togglePlayPause()}>
-								{preparing ? 'Loading recordings...' : playing ? 'Pause' : paused ? 'Resume' : 'Process & Play'}
+								{preparing ? 'Loading recordings...' : playing ? 'Pause' : paused ? 'Resume' : 'Play'}
 							</button>
 							<button type="button" class="btn btn-secondary" onclick={openShareDialog}>
 								Share Link
@@ -1364,6 +1418,17 @@
 		font-size: 0.82rem;
 		color: var(--secondary);
 		font-weight: 600;
+	}
+	.paste-row {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 0.5rem;
+	}
+	.paste-row .parse-summary {
+		flex: 1 1 14rem;
+		font-weight: 400;
+		color: var(--text-muted);
 	}
 	.badge {
 		font-size: 0.75rem;

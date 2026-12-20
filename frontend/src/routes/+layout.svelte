@@ -117,7 +117,6 @@
 
 	const menuItems = $derived([
 		{ href: `${base}/`, label: 'Home' },
-		...(!currentUser && authChecked ? [{ href: `${base}/login/`, label: 'Sign In or Create Account' }] : []),
 		{ href: `${base}/tools/`, label: 'Tools' },
 		{ href: `${base}/tools/lyrics/`, label: 'Lyrics Finder' },
 		...(currentUser ? [{ href: `${base}/profile/`, label: 'My Profile & Password' }] : []),
@@ -186,6 +185,15 @@
 			void refreshAuth();
 		};
 		window.addEventListener('swara-auth-changed', sessionChanged);
+		const appearanceChanged = () => {
+			try {
+				const savedTheme = localStorage.getItem('swara-theme');
+				const savedScale = localStorage.getItem('swara-scale');
+				if (savedTheme === 'dark' || savedTheme === 'high-contrast' || savedTheme === 'light') theme = savedTheme;
+				if (savedScale === '100' || savedScale === '125' || savedScale === '150') scale = savedScale;
+			} catch { /* ignore storage errors */ }
+		};
+		window.addEventListener('swara-appearance-changed', appearanceChanged);
 		window.addEventListener('storage', storageChanged);
 		window.addEventListener('focus', refreshAuth);
 		const onBeforeInstall = (e: Event) => {
@@ -214,6 +222,7 @@
 			clearInterval(statusPoll);
 			window.removeEventListener('swara-settings-updated', refreshSiteStatus);
 			window.removeEventListener('swara-auth-changed', sessionChanged);
+			window.removeEventListener('swara-appearance-changed', appearanceChanged);
 			window.removeEventListener('storage', storageChanged);
 			window.removeEventListener('focus', refreshAuth);
 			window.removeEventListener('beforeinstallprompt', onBeforeInstall);
@@ -224,7 +233,12 @@
 	});
 </script>
 
-<a href="#main-content" class="skip-link">Skip to main content</a>
+<nav class="skip-links" aria-label="Skip links">
+	{#if !isLoginPage && !isAdminPage && !blocked}
+		<a href="#site-header" class="skip-link">Skip to header</a>
+	{/if}
+	<a href="#main-content" class="skip-link">Skip to main content</a>
+</nav>
 
 {#if !isLoginPage && !isAdminPage && siteBanner && !bannerDismissed}
 	<div class="site-banner" role="status">
@@ -238,7 +252,7 @@
 {/if}
 
 {#if !isAdminPage && !isLoginPage && !blocked}
-<header class="site-header">
+<header class="site-header" id="site-header" tabindex="-1">
 	<div class="header-inner">
 		<a class="brand" href={`${base}/`} aria-label="Swara Studio home">
 			<svg class="brand-mark" width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">
@@ -252,7 +266,12 @@
 			</span>
 		</a>
 
-		<div class="menu-wrap" bind:this={menuWrap}>
+		<div class="header-actions">
+			{#if !currentUser}
+				<a class="btn header-signin" href={`${base}/login/`}>Sign In</a>
+				<a class="btn btn-primary header-register" href={`${base}/login/?mode=register`}>Create Account</a>
+			{/if}
+			<div class="menu-wrap" bind:this={menuWrap}>
 			<button
 				type="button"
 				class="btn menu-btn"
@@ -286,23 +305,8 @@
 						{/each}
 					</ul>
 
-					<div class="menu-settings" role="group" aria-label="Display settings">
-						<label class="ctrl-field">
-							<span>Theme</span>
-							<select bind:value={theme}>
-								<option value="dark">Dark Studio</option>
-								<option value="high-contrast">High Contrast</option>
-								<option value="light">Soft Light</option>
-							</select>
-						</label>
-						<label class="ctrl-field">
-							<span>Text Size</span>
-							<select bind:value={scale}>
-								<option value="100">100%</option>
-								<option value="125">125%</option>
-								<option value="150">150%</option>
-							</select>
-						</label>
+					<div class="menu-actions">
+						<a class="btn" href={`${base}/settings/`} onclick={() => (menuOpen = false)}>Theme &amp; Text Size in Settings</a>
 						{#if deferredInstall}
 							<button type="button" class="btn" onclick={() => void installApp()}>Install App</button>
 						{/if}
@@ -314,12 +318,13 @@
 					</div>
 				</nav>
 			{/if}
+			</div>
 		</div>
 	</div>
 </header>
 {/if}
 
-<div id="main-content" class="page-wrap">
+<div id="main-content" class="page-wrap" tabindex="-1">
 	{#if !siteChecked && !isRecoveryPage && !isHomePage}
 		<main class="availability"><h1>Swara Studio</h1><p role="status">Checking availability...</p></main>
 	{:else if blocked}
@@ -479,7 +484,19 @@
 		color: var(--accent);
 		border: 1px solid var(--accent);
 	}
-	.menu-settings {
+	.header-actions {
+		display: flex;
+		align-items: center;
+		gap: 0.5rem;
+	}
+	.header-signin, .header-register {
+		display: inline-flex;
+		align-items: center;
+		text-decoration: none;
+		white-space: nowrap;
+		font-size: 0.86rem;
+	}
+	.menu-actions {
 		margin-top: 0.65rem;
 		padding-top: 0.65rem;
 		border-top: 1px solid var(--border);
@@ -487,18 +504,11 @@
 		grid-template-columns: 1fr;
 		gap: 0.5rem;
 	}
-	.ctrl-field {
-		display: flex;
-		flex-direction: column;
-		gap: 0.2rem;
-		font-size: 0.76rem;
-		color: var(--text-muted);
-	}
-	.ctrl-field select {
-		width: 100%;
-		min-height: 40px;
-		padding: 0.25rem 0.4rem;
-		font-size: 0.82rem;
+	.menu-actions a.btn {
+		display: inline-flex;
+		align-items: center;
+		text-decoration: none;
+		font-size: 0.84rem;
 	}
 	.page-wrap {
 		flex: 1;
@@ -537,6 +547,10 @@
 	.brand-text { overflow-wrap: anywhere; }
 	.brand-mark { flex-shrink: 0; padding: 7px; }
 	.menu-dropdown a, .signout-btn { overflow-wrap: anywhere; }
+	@media (max-width: 40rem) {
+		.header-inner { flex-wrap: wrap; }
+		.header-actions { margin-left: auto; }
+	}
 	@media (max-width: 32rem) {
 		.header-inner { padding: 0.6rem 0.8rem; gap: 0.5rem; }
 		.brand { gap: 0.45rem; }
@@ -544,5 +558,7 @@
 		.brand-mark { width: 32px; height: 32px; }
 		.menu-btn { min-width: 0; padding-inline: 0.65rem; }
 		.menu-dropdown { width: calc(100vw - 1.6rem); }
+		.header-actions { gap: 0.35rem; }
+		.header-signin, .header-register { padding-inline: 0.55rem; font-size: 0.78rem; }
 	}
 </style>

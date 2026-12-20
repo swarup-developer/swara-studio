@@ -136,6 +136,7 @@
 		if (started) return;
 		started = true;
 		active = true;
+		if (new URLSearchParams(location.search).get('mode') === 'register') mode = 'register';
 		void (async () => {
 			const existing = await fetchCurrentUser();
 			if (!active) return;

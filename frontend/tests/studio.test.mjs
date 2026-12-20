@@ -18,7 +18,7 @@ async function load(name) {
 	writeFileSync(path, js);
 	return import(pathToFileURL(path));
 }
-const {parseScore, eventsToNotationText, midiToWestern} = await load('parser');
+const {parseScore, eventsToNotationText, midiToWestern, analyzePastedNotes} = await load('parser');
 const {exportEventsToMidi, parseMidiBuffer, parseMusicXmlText} = await load('midi');
 const {performanceNotes, renderEventsToWav} = await load('audio');
 const {convertWesternTokensToSargam} = await load('sargam');
@@ -159,6 +159,24 @@ test('Google button waits for layout and observes late visibility changes', asyn
 	width = 240;
 	notify();
 	await pending;
+});
+
+test('pasted song notes are auto-detected and converted to playable piano notation', () => {
+	const numbered = analyzePastedNotes('Bollywood song\nTempo: 100 BPM\n1 2 3 4 | 5 6 7 1\'\n1. 2. 3.');
+	assert.equal(numbered.kind, 'numbered');
+	assert.equal(numbered.bpm, 100);
+	assert.equal(numbered.noteCount, 11);
+	assert.deepEqual(parseScore(numbered.text).unknown, []);
+	assert.ok(numbered.text.startsWith('Sa Re Ga Ma'));
+
+	const deva = analyzePastedNotes('सा रे गा मा | पा धा नि सां');
+	assert.equal(deva.kind, 'sargam');
+	assert.deepEqual(parseScore(deva.text).unknown, []);
+
+	const western = analyzePastedNotes('C4 D4 E4 F4 | G4 A4 B4 C5');
+	assert.equal(western.kind, 'western');
+	assert.equal(parseScore(western.text).events.length, 8);
+	assert.equal(western.bpm, undefined);
 });
 
 test('very long pauses are serialized as valid MIDI deltas', async () => {
