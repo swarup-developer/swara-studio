@@ -1,8 +1,9 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { tick } from 'svelte';
 	import { base } from '$app/paths';
 	import { goto } from '$app/navigation';
 	import { fetchCurrentUser, setStoredToken } from '$lib/auth';
+	import { loadGoogleIdentity, waitForGoogleButton } from '$lib/googleSignIn';
 
 	let mode = $state<'login' | 'register'>('login');
 	let username = $state('');
@@ -10,30 +11,23 @@
 	let password = $state('');
 	let busy = $state(false);
 	let errorText = $state('');
-	let googleClientId = $state<string | null>(null);
-	let googleState = $state<'loading' | 'ready' | 'unavailable'>('loading');
-
-	type GoogleWindow = Window & {
-		google?: {
-			accounts?: {
-				id?: {
-					initialize: (opts: { client_id: string; callback: (r: { credential: string }) => void }) => void;
-					renderButton: (el: HTMLElement, opts: Record<string, unknown>) => void;
-				};
-			};
-		};
-	};
+	let googleSlot: HTMLDivElement;
+	let googleState = $state<'loading' | 'ready' | 'unconfigured' | 'unavailable'>('loading');
+	let googleMessage = $state('Loading Google Sign-In...');
+	let googleAttempt: AbortController | undefined;
+	let active = true;
 
 	async function finishAuth(token: string) {
 		setStoredToken(token);
 		const params = new URLSearchParams(location.search);
 		const next = params.get('next');
-		const safeNext = next && next.startsWith('/') && !next.startsWith('//') ? next : `${base}/`;
+		const safeNext = next && next.startsWith('/') && !next.startsWith('//') && !/[\\\u0000-\u0020\u007f]/.test(next) && new URL(next, location.origin).origin === location.origin ? next : `${base}/`;
 		await goto(safeNext, { replaceState: true });
 	}
 
 	async function submitForm(e: SubmitEvent) {
 		e.preventDefault();
+		if (busy) return;
 		errorText = '';
 		busy = true;
 		try {
@@ -61,6 +55,7 @@
 	}
 
 	async function handleGoogleCredential(idToken: string) {
+		if (busy) return;
 		errorText = '';
 		busy = true;
 		try {
@@ -82,66 +77,73 @@
 		}
 	}
 
-	function mountGoogleButton(clientId: string) {
-		const slot = document.getElementById('google-btn-slot');
-		const g = (window as GoogleWindow).google;
-		if (!g?.accounts?.id || !slot) {
+	async function initializeGoogle() {
+		googleAttempt?.abort();
+		const attempt = new AbortController();
+		googleAttempt = attempt;
+		const signal = attempt.signal;
+		googleState = 'loading';
+		googleMessage = 'Loading Google Sign-In...';
+		await tick();
+		googleSlot?.replaceChildren();
+		try {
+			const response = await fetch(`${base}/api/auth/providers`, {
+				cache: 'no-store',
+				signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)])
+			});
+			if (!response.ok) throw new Error('Could not reach the sign-in service.');
+			const provider = await response.json() as { google?: boolean; google_client_id?: string | null };
+			if (signal.aborted || !active) return;
+			if (!provider.google || !provider.google_client_id) {
+				googleState = 'unconfigured';
+				googleMessage = 'Google Sign-In has not been configured on the server. You can still sign in or create an account with email and password.';
+				return;
+			}
+			const identity = await loadGoogleIdentity();
+			if (signal.aborted || !active || !googleSlot) return;
+			identity.initialize({
+				client_id: provider.google_client_id,
+				auto_select: false,
+				callback: ({ credential }) => {
+					if (active && !signal.aborted && credential) void handleGoogleCredential(credential);
+				}
+			});
+			identity.renderButton(googleSlot, {
+				theme: 'outline',
+				size: 'large',
+				width: Math.max(180, Math.min(320, googleSlot.clientWidth || 320)),
+				text: 'continue_with'
+			});
+			await waitForGoogleButton(googleSlot, signal);
+			if (!signal.aborted && active) googleState = 'ready';
+		} catch (error) {
+			if (signal.aborted || !active) return;
+			googleSlot?.replaceChildren();
 			googleState = 'unavailable';
-			return;
+			googleMessage = (error instanceof Error ? error.message : 'Google Sign-In could not load.') + ' Please retry or use email and password.';
 		}
-		slot.innerHTML = '';
-		g.accounts.id.initialize({
-			client_id: clientId,
-			callback: (r: { credential: string }) => void handleGoogleCredential(r.credential)
-		});
-		g.accounts.id.renderButton(slot, {
-			theme: 'outline',
-			size: 'large',
-			width: 320,
-			text: 'continue_with'
-		});
-		googleState = 'ready';
 	}
 
-	onMount(async () => {
-		const existing = await fetchCurrentUser();
-		if (existing) {
-			await goto(`${base}/`, { replaceState: true });
-			return;
-		}
-		try {
-			const res = await fetch(`${base}/api/auth/providers`, { cache: 'no-store' });
-			if (!res.ok) {
-				googleState = 'unavailable';
+	let started = false;
+	$effect(() => {
+		if (started) return;
+		started = true;
+		active = true;
+		void (async () => {
+			const existing = await fetchCurrentUser();
+			if (!active) return;
+			if (existing) {
+				await goto(`${base}/`, { replaceState: true });
 				return;
 			}
-			const d = (await res.json()) as { google: boolean; google_client_id?: string | null };
-			if (!d.google || !d.google_client_id) {
-				googleState = 'unavailable';
-				return;
-			}
-			googleClientId = d.google_client_id;
-			if ((window as GoogleWindow).google?.accounts?.id) {
-				mountGoogleButton(googleClientId);
-				return;
-			}
-			const existingScript = document.querySelector('script[src="https://accounts.google.com/gsi/client"]') as HTMLScriptElement | null;
-			if (existingScript) {
-				existingScript.addEventListener('load', () => googleClientId && mountGoogleButton(googleClientId), { once: true });
-				existingScript.addEventListener('error', () => { googleState = 'unavailable'; }, { once: true });
-				return;
-			}
-			const script = document.createElement('script');
-			script.src = 'https://accounts.google.com/gsi/client';
-			script.async = true;
-			script.defer = true;
-			script.onload = () => googleClientId && mountGoogleButton(googleClientId);
-			script.onerror = () => { googleState = 'unavailable'; };
-			document.head.appendChild(script);
-		} catch {
-			googleState = 'unavailable';
-		}
+			await initializeGoogle();
+		})();
+		return () => {
+			active = false;
+			googleAttempt?.abort();
+		};
 	});
+
 </script>
 
 <svelte:head>
@@ -223,11 +225,15 @@
 		<div class="divider"><span>or</span></div>
 
 		<div class="google-wrap">
-			<div id="google-btn-slot"></div>
-			{#if googleState === 'loading'}
-				<p class="google-note">Loading Google Sign-In...</p>
-			{:else if googleState === 'unavailable'}
-				<p class="google-note">Google Sign-In is temporarily unavailable. Please use Email &amp; Password above.</p>
+			<div class="google-slot" bind:this={googleSlot}></div>
+			{#if googleState !== 'ready'}
+				<button type="button" class="btn google-placeholder" disabled aria-describedby="google-status">
+					Continue with Google
+				</button>
+				<p id="google-status" class="google-note" role="status">{googleMessage}</p>
+				{#if googleState === 'unavailable' || googleState === 'unconfigured'}
+					<button type="button" class="btn btn-ghost" onclick={() => void initializeGoogle()}>Retry Google Sign-In</button>
+				{/if}
 			{/if}
 		</div>
 
@@ -339,6 +345,17 @@
 		flex-direction: column;
 		align-items: center;
 		gap: 0.4rem;
+	}
+	.google-slot {
+		width: 100%;
+		display: flex;
+		justify-content: center;
+	}
+	.google-placeholder {
+		width: 100%;
+		max-width: 320px;
+		min-height: 40px;
+		justify-content: center;
 	}
 	.google-note {
 		margin: 0;
