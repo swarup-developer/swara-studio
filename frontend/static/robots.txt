@@ -1,7 +1,6 @@
 User-agent: *
 Allow: /
 Disallow: /admin/
-Disallow: /help/admin/
 Disallow: /help/setup/
 Disallow: /api/admin/
 Sitemap: https://studio.swarupbaral.in/sitemap.xml

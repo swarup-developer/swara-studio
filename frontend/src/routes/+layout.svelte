@@ -31,7 +31,7 @@
 		deferredInstall = null;
 	}
 
-	const isAdminPage = $derived(page.url.pathname.startsWith(`${base}/admin`) || page.url.pathname.startsWith(`${base}/help/admin`));
+	const isAdminPage = $derived(page.url.pathname.startsWith(`${base}/admin`));
 	const isLoginPage = $derived(page.url.pathname.startsWith(`${base}/login`));
 	const isPublicAuthPage = $derived(
 		isLoginPage ||

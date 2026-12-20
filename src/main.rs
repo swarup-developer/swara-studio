@@ -1917,7 +1917,6 @@ async fn site_availability(
     let path = req.uri().path();
     let is_public_page = !path.starts_with("/api/")
         && !path.starts_with("/admin")
-        && !path.starts_with("/help/admin")
         && !path.starts_with("/help/setup")
         && req
             .headers()
