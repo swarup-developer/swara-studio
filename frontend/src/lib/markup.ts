@@ -7,10 +7,11 @@ export function safeInline(raw: string, base: string, kind: 'blog' | 'help'): st
 		result += escapeHtml(raw.slice(offset, m.index));
 		if (m[1] !== undefined) {
 			const target = m[2].trim();
+			const valid = !/[\u0000-\u0020\u007f\\]/.test(target);
 			let href = '';
-			if (/^https?:\/\//i.test(target)) href = target;
-			else if (target.startsWith('/') && !target.startsWith('//') && !target.includes('\\')) href = target;
-			else if (target.startsWith('../') && !target.includes('\\')) href = base + '/' + target.slice(3);
+			if (valid && /^https?:\/\//i.test(target)) href = target;
+			else if (valid && target.startsWith('/') && !target.startsWith('//') && !target.includes('\\')) href = target;
+			else if (valid && target.startsWith('../') && !target.includes('\\')) href = base + '/' + target.slice(3);
 			else if (/^[\w-]+$/.test(target)) href = base + (kind === 'blog' ? '/blog/post/?slug=' : '/help/article/?slug=') + encodeURIComponent(target);
 			result += href ? '<a href="' + escapeHtml(href) + '">' + escapeHtml(m[1]) + '</a>' : escapeHtml(m[1]);
 		} else if (m[3] !== undefined) result += '<code>' + escapeHtml(m[3]) + '</code>';

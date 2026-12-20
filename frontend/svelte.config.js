@@ -5,6 +5,16 @@ import { vitePreprocess } from '@sveltejs/vite-plugin-svelte';
 const config = {
 	preprocess: vitePreprocess(),
 	kit: {
+		// SvelteKit hashes the generated bootstrap script in static HTML.
+		csp: {
+			mode: 'hash',
+			directives: {
+				'script-src': ['self', 'https://accounts.google.com'],
+				'object-src': ['none'],
+				'base-uri': ['self'],
+				'form-action': ['self']
+			}
+		},
 		paths: {
 			base: process.env.BASE_PATH ?? ''
 		},

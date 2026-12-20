@@ -201,6 +201,8 @@
 			await fetch(`${base}/api/admin/logout`, { method: 'POST', headers: { Authorization: `Bearer ${token}` } });
 		} catch { /* ignore */ }
 		token = '';
+		users = []; reports = []; contacts = []; inviteLink = '';
+		activeTab = 'overview';
 		signedInUser = '';
 		signedInDisplay = '';
 		signedInRole = '';
@@ -291,18 +293,23 @@
 		await loadAll();
 	}
 	async function resetLink(u: string) {
+		if (!confirm(`Reset password for "${u}" and sign out all of their sessions?`)) return;
 		const res = await fetch(`${base}/api/admin/users/${encodeURIComponent(u)}/reset-link`, { method: 'POST', headers: { Authorization: `Bearer ${token}` } });
 		const data = (await res.json()) as { setup_url?: string; error?: string };
 		if (res.ok && data.setup_url) {
 			inviteLink = `${location.origin}${data.setup_url}`;
 			userStatus = `New one-time setup link generated for "${u}":`;
 			await loadAll();
-		}
+		} else { userStatus = data.error ?? 'Could not reset account.'; }
 	}
 	async function removeUser(u: string) {
 		if (!confirm(`Delete user "${u}"?`)) return;
-		await fetch(`${base}/api/admin/users/${encodeURIComponent(u)}`, { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } });
-		await loadAll();
+		try {
+			const res = await fetch(`${base}/api/admin/users/${encodeURIComponent(u)}`, { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } });
+			if (!res.ok) throw new Error('Could not delete account.');
+			userStatus = 'Account deleted.';
+			await loadAll();
+		} catch { userStatus = 'Could not delete account.'; }
 	}
 
 	// Site settings
@@ -590,7 +597,7 @@
 						<li>
 							<div><strong>{u.display_name}</strong><small><code>{u.username}</code> • <code>{u.role}</code> • {u.has_password ? 'Active' : u.setup_pending ? 'Setup pending' : 'No password'}</small></div>
 							<div class="btn-row">
-								<button type="button" class="btn btn-tiny" onclick={() => void resetLink(u.username)}>New Setup Link</button>
+								{#if u.username !== signedInUser}<button type="button" class="btn btn-tiny" onclick={() => void resetLink(u.username)}>New Setup Link</button>{/if}
 								{#if u.username !== 'titanium'}<button type="button" class="btn btn-tiny" onclick={() => void removeUser(u.username)}>Delete</button>{/if}
 							</div>
 						</li>

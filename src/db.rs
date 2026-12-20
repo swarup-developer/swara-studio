@@ -4,6 +4,7 @@
 //! - reports (DMCA, copyright, accessibility, abuse)
 //! - contact_messages (Contact Us submissions)
 
+use argon2::{Argon2, PasswordHasher, PasswordVerifier, password_hash::{PasswordHash, SaltString}};
 use rusqlite::{params, Connection, OptionalExtension, Result};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -94,8 +95,6 @@ pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
-const HASH_ROUNDS: u32 = 100_000;
-
 fn stretch_sha256(salt: &str, password: &str, rounds: u32) -> String {
     let mut buf = format!("{salt}:{password}").into_bytes();
     let mut out = Sha256::digest(&buf);
@@ -110,12 +109,14 @@ fn stretch_sha256(salt: &str, password: &str, rounds: u32) -> String {
 }
 
 pub fn hash_password(password: &str) -> String {
-    let salt = random_hex(16);
-    let hex = stretch_sha256(&salt, password, HASH_ROUNDS);
-    format!("sha256iter${HASH_ROUNDS}${salt}${hex}")
+    let salt = SaltString::encode_b64(random_hex(16).as_bytes()).expect("valid salt");
+    Argon2::default().hash_password(password.as_bytes(), &salt).expect("password hashing failed").to_string()
 }
 
 pub fn verify_password(password: &str, stored: &str) -> bool {
+    if stored.starts_with("$argon2id$") {
+        return PasswordHash::new(stored).is_ok_and(|hash| Argon2::default().verify_password(password.as_bytes(), &hash).is_ok());
+    }
     let parts: Vec<&str> = stored.split('$').collect();
     match parts.as_slice() {
         ["sha256iter", rounds_s, salt, expected_hex] => {
@@ -138,6 +139,10 @@ pub fn verify_password(password: &str, stored: &str) -> bool {
     }
 }
 
+fn session_digest(token: &str) -> String {
+    format!("{:x}", Sha256::digest(token.as_bytes()))
+}
+
 pub fn save_session(
     conn: &Connection,
     token: &str,
@@ -151,7 +156,7 @@ pub fn save_session(
     conn.execute(
         "INSERT OR REPLACE INTO sessions (token, username, display_name, role, expires_at, created_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        params![token, username, display_name, role, expires_at, now_unix],
+        params![session_digest(token), username, display_name, role, expires_at, now_unix],
     )?;
     Ok(())
 }
@@ -162,16 +167,22 @@ pub fn load_session(
     now_unix: i64,
 ) -> Result<Option<(String, String, String, i64)>> {
     conn.query_row(
-        "SELECT username, display_name, role, expires_at FROM sessions
-         WHERE token = ?1 AND expires_at > ?2",
-        params![token, now_unix],
+        "SELECT u.username, u.display_name, u.role, s.expires_at FROM sessions s
+         JOIN users u ON u.username = s.username
+         WHERE s.token = ?1 AND s.expires_at > ?2 AND u.setup_used = 1",
+        params![session_digest(token), now_unix],
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
     )
     .optional()
 }
 
 pub fn delete_session(conn: &Connection, token: &str) -> Result<()> {
-    conn.execute("DELETE FROM sessions WHERE token = ?1", params![token])?;
+    conn.execute("DELETE FROM sessions WHERE token = ?1", params![session_digest(token)])?;
+    Ok(())
+}
+
+pub fn revoke_other_sessions(conn: &Connection, username: &str, token: &str) -> Result<()> {
+    conn.execute("DELETE FROM sessions WHERE username = ?1 AND token != ?2", params![username, session_digest(token)])?;
     Ok(())
 }
 
@@ -358,6 +369,17 @@ pub fn init_db(db_path: &str, now_unix: i64) -> Result<(Connection, Option<Strin
         )?;
     }
 
+    // Remove old plaintext session credentials and orphaned sessions.
+    conn.execute("DELETE FROM sessions WHERE length(token) != 64 OR username NOT IN (SELECT username FROM users)", [])?;
+    let has_google_sub = {
+        let mut stmt = conn.prepare("PRAGMA table_info(users)")?;
+        let cols = stmt.query_map([], |r| r.get::<_, String>(1))?.collect::<Result<Vec<_>>>()?;
+        cols.iter().any(|c| c == "google_sub")
+    };
+    if !has_google_sub {
+        conn.execute("ALTER TABLE users ADD COLUMN google_sub TEXT", [])?;
+    }
+    conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_google_sub ON users(google_sub)", [])?;
     seed_help_articles(&conn)?;
     seed_blog_posts(&conn)?;
     seed_default_settings(&conn)?;
@@ -474,40 +496,56 @@ pub fn create_member_user(
     Ok(())
 }
 
+// Google identities are keyed by the immutable subject, never linked to a
+// password account simply because the email strings match.
 pub fn upsert_google_user(
     conn: &Connection,
+    subject: &str,
     email: &str,
     display_name: &str,
+    authoritative_email: bool,
     now_unix: i64,
-) -> Result<(String, String, String)> {
+) -> Result<Option<(String, String, String)>> {
     let uname = email.trim().to_ascii_lowercase();
-    let existing: Option<(String, String)> = conn
-        .query_row(
-            "SELECT display_name, role FROM users WHERE username = ?1",
-            params![uname],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()?;
-    match existing {
-        Some((name, role)) => Ok((uname, name, role)),
+    let existing = conn.query_row(
+        "SELECT username, display_name, role FROM users WHERE google_sub = ?1 AND setup_used = 1 AND role = 'member'",
+        params![subject], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    ).optional()?;
+    if existing.is_some() {
+        return Ok(existing);
+    }
+    let row: Option<(String, String, Option<String>, Option<String>, i64)> = conn.query_row(
+        "SELECT display_name, role, password_hash, google_sub, setup_used FROM users WHERE username = ?1",
+        params![uname], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+    ).optional()?;
+    match row {
+        // Migrate old Google-only accounts only for Google-authoritative emails.
+        Some((name, role, None, None, 1)) if role == "member" && authoritative_email => {
+            conn.execute("UPDATE users SET google_sub = ?1 WHERE username = ?2", params![subject, uname])?;
+            Ok(Some((uname, name, role)))
+        }
+        Some(_) => Ok(None),
         None => {
             conn.execute(
-                "INSERT INTO users (username, display_name, role, password_hash, setup_token, setup_used, created_at)
-                 VALUES (?1, ?2, 'member', NULL, NULL, 1, ?3)",
-                params![uname, display_name, now_unix],
+                "INSERT INTO users (username, display_name, role, password_hash, setup_token, setup_used, created_at, google_sub)
+                 VALUES (?1, ?2, 'member', NULL, NULL, 1, ?3, ?4)",
+                params![uname, display_name, now_unix, subject],
             )?;
-            Ok((uname, display_name.to_string(), "member".to_string()))
+            Ok(Some((uname, display_name.to_string(), "member".to_string())))
         }
     }
 }
 
 pub fn reset_user_setup_token(conn: &Connection, username: &str) -> Result<Option<String>> {
     let token = random_hex(20);
-    let updated = conn.execute(
-        "UPDATE users SET setup_token = ?1, setup_used = 0 WHERE username = ?2",
+    let tx = conn.unchecked_transaction()?;
+    let updated = tx.execute(
+        "UPDATE users SET setup_token = ?1, setup_used = 0, password_hash = NULL, google_sub = NULL WHERE username = ?2",
         params![token, username],
     )?;
     if updated > 0 {
+        delete_user_sessions(&tx, username)?;
+        tx.commit()?;
         Ok(Some(token))
     } else {
         Ok(None)
@@ -529,14 +567,18 @@ pub fn consume_setup_token(
     token: &str,
     new_password: &str,
 ) -> Result<Option<String>> {
-    let found = find_setup_user(conn, token)?;
+    let tx = conn.unchecked_transaction()?;
+    let found = find_setup_user(&tx, token)?;
     if let Some((username, _, _)) = found {
         let hash = hash_password(new_password);
-        conn.execute(
+        let changed = tx.execute(
             "UPDATE users SET password_hash = ?1, setup_token = NULL, setup_used = 1
              WHERE username = ?2 AND setup_token = ?3 AND setup_used = 0",
             params![hash, username, token],
         )?;
+        if changed != 1 { return Ok(None); }
+        delete_user_sessions(&tx, &username)?;
+        tx.commit()?;
         Ok(Some(username))
     } else {
         Ok(None)
@@ -550,7 +592,7 @@ pub fn authenticate_user(
 ) -> Result<Option<(String, String, String)>> {
     let row: Option<(String, String, String, Option<String>)> = conn
         .query_row(
-            "SELECT username, display_name, role, password_hash FROM users WHERE username = ?1",
+            "SELECT username, display_name, role, password_hash FROM users WHERE username = ?1 AND setup_used = 1",
             params![username],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
@@ -592,7 +634,11 @@ pub fn delete_user(conn: &Connection, username: &str) -> Result<usize> {
     if username == "titanium" {
         return Ok(0); // Never allow deleting the owner account
     }
-    conn.execute("DELETE FROM users WHERE username = ?1", params![username])
+    let tx = conn.unchecked_transaction()?;
+    let deleted = tx.execute("DELETE FROM users WHERE username = ?1", params![username])?;
+    delete_user_sessions(&tx, username)?;
+    tx.commit()?;
+    Ok(deleted)
 }
 
 fn seed_help_articles(conn: &Connection) -> Result<()> {
@@ -1136,4 +1182,48 @@ pub fn list_crm_leads(conn: &Connection) -> Result<Vec<CrmLeadRow>> {
         })
     })?;
     rows.collect()
+}
+
+#[cfg(test)]
+mod security_tests {
+    use super::*;
+
+    #[test]
+    fn password_hash_and_legacy_compatibility() {
+        let hashed = hash_password("test password");
+        assert!(hashed.starts_with("$argon2id$"));
+        assert!(verify_password("test password", &hashed));
+        assert!(!verify_password("incorrect", &hashed));
+        let salt = "example";
+        let old = format!("sha256iter$2${salt}${}", stretch_sha256(salt, "test password", 2));
+        assert!(verify_password("test password", &old));
+    }
+
+    #[test]
+    fn revoked_sessions_cannot_return_and_tokens_are_hashed() {
+        let (conn, _) = init_db(":memory:", 1).unwrap();
+        create_member_user(&conn, "member", "Member", "test password", 1).unwrap();
+        save_session(&conn, "raw-token", "member", "Member", "owner", 100, 1).unwrap();
+        assert_eq!(load_session(&conn, "raw-token", 2).unwrap().unwrap().2, "member");
+        let stored: String = conn.query_row("SELECT token FROM sessions", [], |r| r.get(0)).unwrap();
+        assert_ne!(stored, "raw-token");
+        let setup = reset_user_setup_token(&conn, "member").unwrap().unwrap();
+        assert!(load_session(&conn, "raw-token", 2).unwrap().is_none());
+        assert!(authenticate_user(&conn, "member", "test password").unwrap().is_none());
+        assert!(consume_setup_token(&conn, &setup, "new password").unwrap().is_some());
+        assert!(consume_setup_token(&conn, &setup, "new password").unwrap().is_none());
+        save_session(&conn, "second-token", "member", "Member", "member", 100, 2).unwrap();
+        delete_user(&conn, "member").unwrap();
+        assert!(load_session(&conn, "second-token", 3).unwrap().is_none());
+    }
+
+    #[test]
+    fn google_cannot_take_over_existing_password_accounts() {
+        let (conn, _) = init_db(":memory:", 1).unwrap();
+        create_member_user(&conn, "member@gmail.com", "Member", "test password", 1).unwrap();
+        assert!(upsert_google_user(&conn, "subject", "member@gmail.com", "Google", true, 2).unwrap().is_none());
+        assert!(upsert_google_user(&conn, "subject", "new@gmail.com", "Google", true, 2).unwrap().is_some());
+        assert!(upsert_google_user(&conn, "other", "new@gmail.com", "Other", true, 2).unwrap().is_none());
+        assert_eq!(upsert_google_user(&conn, "subject", "changed@gmail.com", "Google", true, 2).unwrap().unwrap().0, "new@gmail.com");
+    }
 }

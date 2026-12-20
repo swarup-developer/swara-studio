@@ -41,10 +41,11 @@ export async function fetchCurrentUser(): Promise<AuthUser | null> {
 			cache: 'no-store'
 		});
 		if (!res.ok) {
-			if (res.status === 401) clearStoredToken();
+			if (res.status === 401 && getStoredToken() === token) clearStoredToken();
 			return null;
 		}
-		return (await res.json()) as AuthUser;
+		const user = (await res.json()) as AuthUser;
+		return getStoredToken() === token ? user : null;
 	} catch {
 		return null;
 	}
@@ -62,5 +63,5 @@ export async function logoutCurrentUser(): Promise<void> {
 			// ignore network errors on logout
 		}
 	}
-	clearStoredToken();
+	if (getStoredToken() === token) clearStoredToken();
 }

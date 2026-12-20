@@ -39,6 +39,7 @@ fi
 cd "$stage/frontend"
 bun install
 bun run check
+bun run test
 BASE_PATH="" bun run build
 cd "$stage"
 cargo test --features server

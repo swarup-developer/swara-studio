@@ -19,7 +19,7 @@
 		checking = true;
 		error = '';
 		try {
-			const res = await fetch(`${base}/api/auth/setup-info?token=${encodeURIComponent(tok)}`);
+			const res = await fetch(`${base}/api/auth/setup-info`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token: tok }) });
 			const data = (await res.json()) as {
 				valid?: boolean;
 				username?: string;
@@ -83,7 +83,8 @@
 		if (started) return;
 		started = true;
 		const params = new URLSearchParams(location.search);
-		token = params.get('token') ?? '';
+		token = new URLSearchParams(location.hash.slice(1)).get('token') ?? params.get('token') ?? '';
+		if (token) history.replaceState(history.state, '', location.pathname);
 		if (!token) {
 			checking = false;
 			valid = false;

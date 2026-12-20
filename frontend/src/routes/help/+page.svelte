@@ -282,9 +282,6 @@
 	.article-row:hover {
 		background: var(--bg-input);
 	}
-	.doc-glyph {
-		font-size: 1.25rem;
-	}
 	.row-copy {
 		display: flex;
 		flex-direction: column;

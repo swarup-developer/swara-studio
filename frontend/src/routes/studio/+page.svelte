@@ -406,6 +406,7 @@
 
 	async function handleImportFile(file: File) {
 		try {
+			if (file.size > 5_000_000) throw new Error('Music file exceeds the 5 MB import limit.');
 			if (/\.(xml|musicxml)$/i.test(file.name)) {
 				const text = await file.text();
 				const imported = parseMusicXmlText(text);
@@ -551,11 +552,12 @@
 				instrument?: string;
 			};
 			stopPlayback();
-			notes = data.notes ?? '';
-			bpm = data.bpm ?? 110;
-			transpose = data.transpose ?? 0;
-			if (typeof data.sargamRootMidi === 'number') sargamRootMidi = data.sargamRootMidi;
-			if (data.instrument && data.instrument in INSTRUMENT_CATALOG) {
+			if (typeof data.notes !== 'string' || data.notes.length > 100_000) throw new Error('Invalid saved notes.');
+			notes = data.notes;
+			bpm = typeof data.bpm === 'number' && Number.isFinite(data.bpm) ? Math.max(40, Math.min(240, data.bpm)) : 110;
+			transpose = typeof data.transpose === 'number' && Number.isFinite(data.transpose) ? Math.max(-12, Math.min(12, Math.round(data.transpose))) : 0;
+			if (typeof data.sargamRootMidi === 'number' && Number.isFinite(data.sargamRootMidi)) sargamRootMidi = Math.max(21, Math.min(108, Math.round(data.sargamRootMidi)));
+			if (typeof data.instrument === 'string' && Object.prototype.hasOwnProperty.call(INSTRUMENT_CATALOG, data.instrument)) {
 				void selectInstrument(data.instrument);
 			}
 			announce('Loaded saved composition.');
@@ -604,13 +606,14 @@
 
 			if (location.hash.startsWith('#score=')) {
 				try {
+					if (location.hash.length > 600_000) throw new Error('Shared score too large.');
 					const raw = decodeURIComponent(escape(atob(location.hash.slice(7))));
 					const data = JSON.parse(raw) as { n?: string; b?: number; i?: string; t?: number; r?: number };
-					if (data.n) notes = data.n;
+					if (typeof data.n === 'string' && data.n.length <= 100_000) notes = data.n;
 					if (typeof data.b === 'number') bpm = Math.max(40, Math.min(240, data.b));
 					if (typeof data.t === 'number') transpose = Math.max(-12, Math.min(12, data.t));
-					if (typeof data.r === 'number') sargamRootMidi = data.r;
-					if (data.i && data.i in INSTRUMENT_CATALOG) instrumentId = data.i;
+					if (typeof data.r === 'number' && Number.isFinite(data.r)) sargamRootMidi = Math.max(21, Math.min(108, Math.round(data.r)));
+					if (typeof data.i === 'string' && Object.prototype.hasOwnProperty.call(INSTRUMENT_CATALOG, data.i)) instrumentId = data.i;
 				} catch {
 					// ignore malformed hash
 				}

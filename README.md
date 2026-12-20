@@ -43,3 +43,22 @@ cargo build --release --features server -j 1
 
 ## License
 Copyright © 2026 Swarup Baral. All Rights Reserved. See [LICENSE](./LICENSE) for full terms.
+
+### Security and upgrade notes
+
+- Run `cargo test --features server`, `cd frontend && bun run check && bun run test && bun run build`, and `python3 -m unittest discover -s deploy` (from the repository root) before deploying.
+- Back up the SQLite database using a consistent SQLite backup before upgrading. The new schema stores hashes of session tokens; existing plaintext sessions are invalidated and users must sign in again. Legacy password hashes upgrade to Argon2id on successful sign-in. A rollback to a pre-Argon2id build will not be able to verify upgraded passwords.
+- Google accounts are now keyed by Google subject ID. Existing password-based accounts are not automatically linked by matching email. Old, Google-only Gmail/Workspace accounts can migrate when their email is authoritative; other legacy accounts may require manual support.
+- Use the service's loopback listener behind a trusted Caddy reverse proxy. Set `SWARA_TRUST_PROXY=1` only if the proxy controls the forwarded client address. Without this setting the limiter groups callers into a shared local bucket. Apply the updated systemd service configuration (including `UMask=0077`) separately if it was previously installed.
+- GitHub production deployment requires both `DEPLOY_SSH_KEY` and `DEPLOY_SSH_KNOWN_HOSTS` (a verified known_hosts entry for the server; obtain it from a trusted administrator, not an unauthenticated network scan).
+- Keep SQLite files, environment files, and owner setup credentials private. New setup links carry tokens in the URL fragment and the client submits them using a POST request.
+
+### Configure Google Sign-In
+
+1. In Google Cloud Console, create an OAuth 2.0 **Web application** client for Swara Studio.
+2. Add `https://studio.swarupbaral.in` under Authorized JavaScript origins. For local development, add the exact local origin separately.
+3. On the production host, set `GOOGLE_CLIENT_ID=YOUR_WEB_CLIENT_ID.apps.googleusercontent.com` in `~/swara-studio/data/admin.env`. This integration uses the public client ID, not a client secret.
+4. Restart the service with `sudo systemctl restart swara-studio`.
+5. Check `curl -fsS https://studio.swarupbaral.in/api/auth/providers`; it should report `"google":true` and the configured public client ID.
+
+The same official Google button supports both sign-in and registration. If the provider is not configured, the page shows an explicitly disabled Google button, a status explanation, and a retry action instead of silently omitting it.

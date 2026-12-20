@@ -27,14 +27,12 @@ struct SessionUser {
     #[allow(dead_code)]
     username: String,
     display_name: String,
-    expires_at: i64,
     role: String, // "owner" | "writer" | "reader"
 }
 
 #[derive(Clone)]
 struct AppState {
     db: Arc<Mutex<Connection>>,
-    sessions: Arc<Mutex<HashMap<String, SessionUser>>>,
     rate_limits: Arc<Mutex<HashMap<String, Vec<i64>>>>,
     started_at: i64,
 }
@@ -224,44 +222,31 @@ fn require_user(
             Json(serde_json::json!({ "error": "Please sign in first." })),
         )
     })?;
-    let now = unix_now();
+    let conn = state.db.lock().map_err(|_| internal_error("Database lock failed."))?;
+    if let Some((username, display_name, role, _)) =
+        db::load_session(&conn, &token, unix_now()).map_err(|_| internal_error("Session lookup failed."))?
     {
-        let sessions = state.sessions.lock().map_err(|_| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error": "Session lock failed." })),
-            )
-        })?;
-        if let Some(s) = sessions.get(&token).filter(|s| s.expires_at > now) {
-            return Ok(s.clone());
-        }
-    }
-    // Fall back to SQLite-persisted sessions so logins survive restarts/deploys.
-    let db_session = {
-        let conn = state.db.lock().map_err(|_| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error": "Database lock failed." })),
-            )
-        })?;
-        db::load_session(&conn, &token, now).ok().flatten()
-    };
-    if let Some((username, display_name, role, expires_at)) = db_session {
-        let user = SessionUser {
-            username,
-            display_name,
-            role,
-            expires_at,
-        };
-        if let Ok(mut sessions) = state.sessions.lock() {
-            sessions.insert(token, user.clone());
-        }
-        return Ok(user);
+        return Ok(SessionUser { username, display_name, role });
     }
     Err((
         StatusCode::UNAUTHORIZED,
         Json(serde_json::json!({ "error": "Session expired or invalid. Please sign in again." })),
     ))
+}
+
+fn internal_error(message: &'static str) -> (StatusCode, Json<serde_json::Value>) {
+    (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({"error": message})))
+}
+
+fn bad_request(message: &'static str) -> (StatusCode, Json<serde_json::Value>) {
+    (StatusCode::BAD_REQUEST, Json(serde_json::json!({"error": message})))
+}
+
+fn valid_email(email: &str) -> bool {
+    let email = email.trim();
+    email.len() <= 254 && email.is_ascii() &&
+        email.split_once('@').is_some_and(|(local, domain)| !local.is_empty() && !domain.is_empty() && !domain.contains('@')) &&
+        email.bytes().all(|b| b.is_ascii_graphic() && !b",;<>\"()[]:".contains(&b))
 }
 
 fn is_staff_role(role: &str) -> bool {
@@ -274,12 +259,14 @@ fn check_rate_limit(
     bucket: &str,
     max_per_min: usize,
 ) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
-    let ip = headers
-        .get("x-forwarded-for")
-        .or_else(|| headers.get("x-real-ip"))
-        .and_then(|v| v.to_str().ok())
-        .map(|s| s.split(',').next().unwrap_or("unknown").trim().to_string())
-        .unwrap_or_else(|| "local".to_string());
+    // Only trust the last proxy-supplied address when the operator explicitly
+    // configures a trusted reverse proxy (Caddy replaces incoming XFF by default).
+    let ip = if std::env::var("SWARA_TRUST_PROXY").as_deref() == Ok("1") {
+        headers.get("x-forwarded-for").and_then(|v| v.to_str().ok())
+            .and_then(|v| v.rsplit(',').next())
+            .and_then(|v| v.trim().parse::<std::net::IpAddr>().ok())
+            .map(|v| v.to_string()).unwrap_or_else(|| "unknown".to_string())
+    } else { "local".to_string() };
     let key = format!("{bucket}:{ip}");
     let now = unix_now();
     let mut map = state.rate_limits.lock().map_err(|_| {
@@ -289,6 +276,14 @@ fn check_rate_limit(
         )
     })?;
     map.retain(|_, times| times.iter().any(|&ts| now - ts < 60));
+    if map.len() >= 10_000 && !map.contains_key(&key) {
+        return Err((StatusCode::TOO_MANY_REQUESTS, Json(serde_json::json!({"error": "Server rate limit reached."}))));
+    }
+    let global = map.entry(format!("global:{bucket}")).or_default();
+    global.retain(|&ts| now - ts < 60);
+    if global.len() >= max_per_min * 20 {
+        return Err((StatusCode::TOO_MANY_REQUESTS, Json(serde_json::json!({"error": "Server rate limit reached."}))));
+    }
     let entry = map.entry(key).or_default();
     entry.retain(|&ts| now - ts < 60);
     if entry.len() >= max_per_min {
@@ -300,11 +295,13 @@ fn check_rate_limit(
         ));
     }
     entry.push(now);
+    map.entry(format!("global:{bucket}")).or_default().push(now);
     Ok(())
 }
 
 fn emit_notification(kind: &str, id: &str, summary: &str) {
-    eprintln!("[NOTIFY:{kind}] id={id} summary={summary}");
+    let _ = summary;
+    eprintln!("[NOTIFY:{kind}] id={id:?}");
 }
 
 async fn health(State(state): State<AppState>) -> Json<HealthResponse> {
@@ -387,8 +384,10 @@ async fn get_help_by_slug(
 
 async fn setup_info(
     State(state): State<AppState>,
-    Query(q): Query<SetupQuery>,
+    headers: HeaderMap,
+    Json(q): Json<SetupQuery>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    check_rate_limit(&state, &headers, "setup_info", 20)?;
     let conn = state.db.lock().map_err(|_| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -422,7 +421,7 @@ async fn setup_complete(
     Json(req): Json<SetupCompleteRequest>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
     check_rate_limit(&state, &headers, "setup", 10)?;
-    if req.password.len() < 8 {
+    if !(8..=200).contains(&req.password.chars().count()) {
         return Err((
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({ "error": "Password must be at least 8 characters long." })),
@@ -467,8 +466,11 @@ async fn perform_login(
     require_staff: bool,
 ) -> Result<Json<LoginResponse>, (StatusCode, Json<serde_json::Value>)> {
     check_rate_limit(state, headers, "login", 10)?;
-    let uname = req.username.trim().to_lowercase();
-    let authed = {
+    let uname = req.username.trim().to_ascii_lowercase();
+    if uname.len() > 254 || req.password.chars().count() > 200 || req.password.is_empty() {
+        return Err(bad_request("Invalid username or password length."));
+    }
+    let (username, display_name, role, token) = {
         let conn = state.db.lock().map_err(|_| {
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -481,7 +483,7 @@ async fn perform_login(
                 Json(serde_json::json!({ "error": "Login failed." })),
             )
         })?;
-        // Transparently upgrade legacy single-round SHA-256 hashes on successful login
+        // Transparently upgrade legacy SHA-256 hashes on successful login
         if res.is_some() {
             let needs_upgrade: Option<String> = conn
                 .query_row(
@@ -493,7 +495,7 @@ async fn perform_login(
                 .flatten();
             if needs_upgrade
                 .as_deref()
-                .is_some_and(|h| h.starts_with("sha256$"))
+                .is_some_and(|h| !h.starts_with("$argon2id$"))
             {
                 let upgraded = db::hash_password(&req.password);
                 let _ = conn.execute(
@@ -502,26 +504,16 @@ async fn perform_login(
                 );
             }
         }
-        res
+        let (username, display_name, role) = res.ok_or_else(|| (
+            StatusCode::UNAUTHORIZED, Json(serde_json::json!({"error": "Invalid username or password."}))
+        ))?;
+        if require_staff && !is_staff_role(&role) {
+            return Err((StatusCode::FORBIDDEN, Json(serde_json::json!({"error": "Staff or owner access is required."}))));
+        }
+        let ttl = if is_staff_role(&role) { 12 * 3600 } else { 7 * 24 * 3600 };
+        let token = create_session_token(&conn, &username, &display_name, &role, ttl)?;
+        (username, display_name, role, token)
     };
-
-    let (username, display_name, role) = authed.ok_or_else(|| {
-        (
-            StatusCode::UNAUTHORIZED,
-            Json(serde_json::json!({ "error": "Invalid username or password." })),
-        )
-    })?;
-
-    if require_staff && !is_staff_role(&role) {
-        return Err((
-            StatusCode::FORBIDDEN,
-            Json(serde_json::json!({ "error": "Staff or owner access is required for the Admin Console." })),
-        ));
-    }
-
-    let ttl = if require_staff { 12 * 3600 } else { 7 * 24 * 3600 };
-    let token = create_session_token(state, &username, &display_name, &role, ttl)?;
-
     Ok(Json(LoginResponse {
         ok: true,
         token,
@@ -550,16 +542,13 @@ async fn member_login(
 async fn admin_logout(
     State(state): State<AppState>,
     headers: HeaderMap,
-) -> Json<serde_json::Value> {
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
     if let Some(tok) = extract_bearer(&headers) {
-        if let Ok(mut sessions) = state.sessions.lock() {
-            sessions.remove(&tok);
-        }
-        if let Ok(conn) = state.db.lock() {
-            let _ = db::delete_session(&conn, &tok);
-        }
+        let conn = state.db.lock().map_err(|_| internal_error("Database lock failed."))?;
+        db::delete_session(&conn, &tok).map_err(|_| internal_error("Could not revoke session."))?;
     }
-    Json(serde_json::json!({ "ok": true }))
+    Ok(Json(serde_json::json!({ "ok": true })))
+
 }
 
 #[derive(Deserialize)]
@@ -575,45 +564,16 @@ struct GoogleAuthRequest {
 }
 
 fn create_session_token(
-    state: &AppState,
+    conn: &Connection,
     username: &str,
     display_name: &str,
     role: &str,
     ttl_secs: i64,
 ) -> Result<String, (StatusCode, Json<serde_json::Value>)> {
     let now = unix_now();
-    let expires_at = now + ttl_secs;
     let token = format!("sw-{now}-{}", db::random_hex(24));
-    {
-        let conn = state.db.lock().map_err(|_| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error": "Database lock failed." })),
-            )
-        })?;
-        db::save_session(&conn, &token, username, display_name, role, expires_at, now).map_err(|_| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error": "Failed to persist session." })),
-            )
-        })?;
-    }
-    let mut sessions = state.sessions.lock().map_err(|_| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": "Session lock failed." })),
-        )
-    })?;
-    sessions.retain(|_, s| s.expires_at > now);
-    sessions.insert(
-        token.clone(),
-        SessionUser {
-            expires_at,
-            username: username.to_string(),
-            display_name: display_name.to_string(),
-            role: role.to_string(),
-        },
-    );
+    db::save_session(conn, &token, username, display_name, role, now + ttl_secs, now)
+        .map_err(|_| internal_error("Failed to persist session."))?;
     Ok(token)
 }
 
@@ -625,13 +585,13 @@ async fn auth_register(
     check_rate_limit(&state, &headers, "register", 10)?;
     let uname = req.username.trim().to_ascii_lowercase();
     let display = req.display_name.trim().to_string();
-    if uname.len() < 3 || uname.len() > 120 || display.len() < 2 || req.password.len() < 8 {
+    if uname.len() < 3 || uname.len() > 120 || uname.chars().any(|c| c.is_whitespace() || c.is_control()) || !(2..=80).contains(&display.chars().count()) || !(8..=200).contains(&req.password.chars().count()) {
         return Err((
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({ "error": "Enter a valid email/username, name, and password (8+ characters)." })),
         ));
     }
-    {
+    let token = {
         let conn = state.db.lock().map_err(|_| {
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -644,8 +604,8 @@ async fn auth_register(
                 Json(serde_json::json!({ "error": "An account with that email/username already exists." })),
             )
         })?;
-    }
-    let token = create_session_token(&state, &uname, &display, "member", 7 * 24 * 3600)?;
+        create_session_token(&conn, &uname, &display, "member", 7 * 24 * 3600)?
+    };
     Ok((
         StatusCode::CREATED,
         Json(LoginResponse {
@@ -670,7 +630,7 @@ async fn auth_me(
                 Json(serde_json::json!({ "error": "Database lock failed." })),
             )
         })?;
-        db::get_user_profile(&conn, &user.username).ok().flatten()
+        db::get_user_profile(&conn, &user.username).map_err(|_| internal_error("Profile lookup failed."))?
     };
     if let Some((username, display_name, role, has_password, created_at)) = profile {
         return Ok(Json(serde_json::json!({
@@ -681,13 +641,7 @@ async fn auth_me(
             "created_at": created_at
         })));
     }
-    Ok(Json(serde_json::json!({
-        "username": user.username,
-        "display_name": user.display_name,
-        "role": user.role,
-        "has_password": true,
-        "created_at": 0
-    })))
+    Err((StatusCode::UNAUTHORIZED, Json(serde_json::json!({"error": "Account no longer exists."}))))
 }
 
 #[derive(Deserialize)]
@@ -709,7 +663,7 @@ async fn auth_update_profile(
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
     let user = require_user(&state, &headers)?;
     let display = req.display_name.trim().to_string();
-    if display.len() < 2 || display.len() > 80 {
+    if !(2..=80).contains(&display.chars().count()) {
         return Err((
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({ "error": "Display name must be between 2 and 80 characters." })),
@@ -729,13 +683,6 @@ async fn auth_update_profile(
             )
         })?;
     }
-    if let Ok(mut sessions) = state.sessions.lock() {
-        for s in sessions.values_mut() {
-            if s.username == user.username {
-                s.display_name = display.clone();
-            }
-        }
-    }
     Ok(Json(serde_json::json!({
         "ok": true,
         "display_name": display
@@ -749,7 +696,7 @@ async fn auth_change_password(
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
     check_rate_limit(&state, &headers, "pwd_change", 10)?;
     let user = require_user(&state, &headers)?;
-    if req.new_password.len() < 8 || req.new_password.len() > 200 {
+    if !(8..=200).contains(&req.new_password.chars().count()) || req.current_password.chars().count() > 200 {
         return Err((
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({ "error": "New password must be at least 8 characters long." })),
@@ -763,14 +710,17 @@ async fn auth_change_password(
                 Json(serde_json::json!({ "error": "Database lock failed." })),
             )
         })?;
+        let token = current_tok.as_deref().ok_or_else(|| bad_request("Missing session."))?;
+        if db::load_session(&conn, token, unix_now()).map_err(|_| internal_error("Session lookup failed."))?.is_none() {
+            return Err((StatusCode::UNAUTHORIZED, Json(serde_json::json!({"error": "Session expired."}))));
+        }
         let existing_hash: Option<String> = conn
             .query_row(
                 "SELECT password_hash FROM users WHERE username = ?1",
                 rusqlite::params![user.username],
                 |r| r.get(0),
             )
-            .ok()
-            .flatten();
+            .map_err(|_| internal_error("Could not read password credentials."))?;
         if let Some(hash) = existing_hash {
             if !db::verify_password(&req.current_password, &hash) {
                 return Err((
@@ -779,22 +729,17 @@ async fn auth_change_password(
                 ));
             }
         }
-        db::update_user_password(&conn, &user.username, &req.new_password).map_err(|_| {
+        let tx = conn.unchecked_transaction().map_err(|_| internal_error("Could not start password change."))?;
+        db::update_user_password(&tx, &user.username, &req.new_password).map_err(|_| {
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(serde_json::json!({ "error": "Failed to update password." })),
             )
         })?;
-        // Revoke other sessions while preserving the current one
         if let Some(ref tok) = current_tok {
-            let _ = conn.execute(
-                "DELETE FROM sessions WHERE username = ?1 AND token != ?2",
-                rusqlite::params![user.username, tok],
-            );
+            db::revoke_other_sessions(&tx, &user.username, tok).map_err(|_| internal_error("Could not revoke other sessions."))?;
         }
-    }
-    if let (Ok(mut sessions), Some(tok)) = (state.sessions.lock(), current_tok) {
-        sessions.retain(|k, s| s.username != user.username || k == &tok);
+        tx.commit().map_err(|_| internal_error("Could not commit password change."))?;
     }
     Ok(Json(serde_json::json!({
         "ok": true,
@@ -837,18 +782,17 @@ async fn auth_google(
         ));
     }
     let output = tokio::task::spawn_blocking(move || {
-        std::process::Command::new("curl")
-            .args([
-                "--fail",
-                "--silent",
-                "--max-time",
-                "10",
-                "--get",
-                "--data-urlencode",
-                &format!("id_token={id_token}"),
-                "https://oauth2.googleapis.com/tokeninfo",
-            ])
-            .output()
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+        let mut child = Command::new("curl")
+            .args(["--fail", "--silent", "--max-time", "10", "--get", "--data-urlencode",
+                "id_token@-", "https://oauth2.googleapis.com/tokeninfo"])
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin.write_all(id_token.as_bytes())?;
+        }
+        child.wait_with_output()
+
     })
     .await
     .map_err(|_| {
@@ -876,9 +820,13 @@ async fn auth_google(
         )
     })?;
     let aud = info.get("aud").and_then(|v| v.as_str()).unwrap_or("");
-    let email_verified = info.get("email_verified").and_then(|v| v.as_str()).unwrap_or("false");
+    let email_verified = info.get("email_verified").is_some_and(|v| v.as_bool() == Some(true) || v.as_str() == Some("true"));
     let email = info.get("email").and_then(|v| v.as_str()).unwrap_or("");
-    if aud != expected_aud || email_verified != "true" || email.is_empty() {
+    let subject = info.get("sub").and_then(|v| v.as_str()).unwrap_or("");
+    let issuer = info.get("iss").and_then(|v| v.as_str()).unwrap_or("");
+    let expiry = info.get("exp").and_then(|v| v.as_i64().or_else(|| v.as_str()?.parse().ok())).unwrap_or(0);
+    if aud != expected_aud || !email_verified || !valid_email(email) || subject.is_empty() || subject.len() > 255
+        || !matches!(issuer, "accounts.google.com" | "https://accounts.google.com") || expiry <= unix_now() {
         return Err((
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({ "error": "Google account could not be verified for this app." })),
@@ -889,21 +837,22 @@ async fn auth_google(
         .and_then(|v| v.as_str())
         .filter(|s| !s.trim().is_empty())
         .unwrap_or(email);
-    let (username, display_name, role) = {
+    let (username, display_name, role, token) = {
         let conn = state.db.lock().map_err(|_| {
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(serde_json::json!({ "error": "Database lock failed." })),
             )
         })?;
-        db::upsert_google_user(&conn, email, name, unix_now()).map_err(|_| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error": "Failed to save user account." })),
-            )
-        })?
+        let authoritative_email = email.to_ascii_lowercase().ends_with("@gmail.com")
+            || info.get("hd").and_then(|v| v.as_str()).is_some_and(|v| !v.is_empty());
+        let name: String = name.chars().take(80).collect();
+        let (username, display_name, role) = db::upsert_google_user(&conn, subject, email, &name, authoritative_email, unix_now())
+            .map_err(|_| internal_error("Failed to save user account."))?
+            .ok_or_else(|| (StatusCode::CONFLICT, Json(serde_json::json!({"error": "An account already exists. Sign in with its existing login method or contact support."}))))?;
+        let token = create_session_token(&conn, &username, &display_name, &role, 7 * 24 * 3600)?;
+        (username, display_name, role, token)
     };
-    let token = create_session_token(&state, &username, &display_name, &role, 7 * 24 * 3600)?;
     Ok(Json(LoginResponse {
         ok: true,
         token,
@@ -927,7 +876,7 @@ async fn admin_upsert_article(
             ),
         ));
     }
-    if req.title.trim().is_empty() || req.body.trim().len() < 10 {
+    if req.title.trim().is_empty() || req.title.len() > 500 || req.body.len() > 100_000 || req.body.trim().len() < 10 {
         return Err((
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({
@@ -941,7 +890,7 @@ async fn admin_upsert_article(
         .map(slugify)
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| slugify(&req.title));
-    if slug.is_empty() {
+    if slug.is_empty() || slug.len() > 180 {
         return Err((
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({ "error": "Could not generate a valid article slug." })),
@@ -1062,7 +1011,7 @@ async fn admin_create_user(
     }
     let uname = slugify(&req.username);
     let role = req.role.trim().to_lowercase();
-    if uname.is_empty() || (role != "writer" && role != "reader") {
+    if uname.is_empty() || uname.len() > 120 || req.display_name.chars().count() > 80 || (role != "writer" && role != "reader") {
         return Err((
             StatusCode::BAD_REQUEST,
             Json(
@@ -1088,7 +1037,7 @@ async fn admin_create_user(
                 Json(serde_json::json!({ "error": "Username already exists." })),
             )
         })?;
-    let setup_url = format!("/help/setup/?token={setup_token}");
+    let setup_url = format!("/help/setup/#token={setup_token}");
     Ok((
         StatusCode::CREATED,
         Json(serde_json::json!({
@@ -1119,16 +1068,15 @@ async fn admin_reset_user_link(
             Json(serde_json::json!({ "error": "Database lock failed." })),
         )
     })?;
+    if username == user.username {
+        return Err(bad_request("Change your own password from your profile instead."));
+    }
     match db::reset_user_setup_token(&conn, &username) {
         Ok(Some(token)) => {
-            if let Ok(mut sessions) = state.sessions.lock() {
-                sessions.retain(|_, session| session.username != username);
-            }
-            let _ = db::delete_user_sessions(&conn, &username);
             Ok(Json(serde_json::json!({
                 "ok": true,
                 "username": username,
-                "setup_url": format!("/help/setup/?token={token}")
+                "setup_url": format!("/help/setup/#token={token}")
             })))
         }
         Ok(None) => Err((
@@ -1172,9 +1120,6 @@ async fn admin_delete_user(
             Json(serde_json::json!({ "error": "Cannot delete owner account or user not found." })),
         ));
     }
-    if let Ok(mut sessions) = state.sessions.lock() {
-        sessions.retain(|_, session| session.username != username);
-    }
     Ok(Json(
         serde_json::json!({ "ok": true, "username": username }),
     ))
@@ -1203,8 +1148,8 @@ async fn submit_report(
             Json(serde_json::json!({ "error": "Invalid report kind." })),
         ));
     }
-    if req.reporter_name.trim().is_empty()
-        || !req.reporter_email.contains('@')
+    if req.reporter_name.len() > 320 || req.target_ref.len() > 2000 || req.details.len() > 20_000 || req.reporter_name.trim().is_empty()
+        || !valid_email(&req.reporter_email)
         || req.target_ref.trim().is_empty()
         || req.details.trim().len() < 10
     {
@@ -1278,8 +1223,8 @@ async fn submit_contact(
     Json(req): Json<ContactRequest>,
 ) -> Result<(StatusCode, Json<SubmitResponse>), (StatusCode, Json<serde_json::Value>)> {
     check_rate_limit(&state, &headers, "contact", 12)?;
-    if req.name.trim().is_empty()
-        || !req.email.contains('@')
+    if req.name.len() > 320 || req.subject.len() > 500 || req.message.len() > 20_000 || req.name.trim().is_empty()
+        || !valid_email(&req.email)
         || req.subject.trim().is_empty()
         || req.message.trim().len() < 10
     {
@@ -1355,7 +1300,7 @@ fn is_valid_crm_target(t: &str) -> bool {
 
 fn csv_escape(s: &str) -> String {
     let clean = s.replace('\r', " ").replace('\n', " ");
-    let guarded = if clean.starts_with(['=', '+', '-', '@']) {
+    let guarded = if clean.trim_start_matches(|c: char| c.is_whitespace() || c.is_control()).starts_with(['=', '+', '-', '@']) {
         format!("'{clean}")
     } else {
         clean
@@ -1499,12 +1444,14 @@ msg["Subject"] = d["subject"]
 msg.set_content(d["body"])
 port = int(d["port"])
 if port == 465:
-    s = smtplib.SMTP_SSL(d["host"], port, timeout=15)
+    s = smtplib.SMTP_SSL(d["host"], port, timeout=15, context=__import__("ssl").create_default_context())
 else:
     s = smtplib.SMTP(d["host"], port, timeout=15)
     if port == 587:
-        s.starttls()
+        s.starttls(context=__import__("ssl").create_default_context())
 if d.get("user") and d.get("pass"):
+    if port not in (465, 587):
+        raise ValueError("Authenticated SMTP requires TLS on port 465 or 587")
     s.login(d["user"], d["pass"])
 s.send_message(msg)
 s.quit()
@@ -1528,12 +1475,7 @@ s.quit()
         if out.status.success() {
             Ok(())
         } else {
-            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-            Err(if err.is_empty() {
-                "SMTP delivery failed".to_string()
-            } else {
-                err
-            })
+            Err("SMTP delivery failed; check server mail configuration.".to_string())
         }
     })
     .await
@@ -1556,12 +1498,13 @@ async fn admin_crm_reply(
     let to = req.recipient_email.trim().to_string();
     let subj = req.subject.trim().to_string();
     let body = req.body.trim().to_string();
-    if !is_valid_crm_target(&t) || !to.contains('@') || to.contains(['\r', '\n']) || subj.is_empty() || body.is_empty() {
+    if !is_valid_crm_target(&t) || !valid_email(&to) || subj.contains(['\r', '\n']) || subj.is_empty() || subj.len() > 200 || body.is_empty() || body.len() > 20_000 {
         return Err((
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({ "error": "Valid target, recipient email, subject, and reply body are required." })),
         ));
     }
+    check_rate_limit(&state, &headers, "mail", 10)?;
     let delivery = send_smtp_email(to.clone(), subj.clone(), body.clone()).await;
     let (status, err_detail) = match &delivery {
         Ok(()) => ("sent", None),
@@ -1720,7 +1663,7 @@ async fn admin_upsert_blog(
             Json(serde_json::json!({ "error": "Only owners or writers can publish blog posts." })),
         ));
     }
-    if req.title.trim().is_empty() || req.body.trim().len() < 10 {
+    if req.title.trim().is_empty() || req.title.len() > 500 || req.body.len() > 100_000 || req.body.trim().len() < 10 {
         return Err((
             StatusCode::BAD_REQUEST,
             Json(
@@ -1734,6 +1677,7 @@ async fn admin_upsert_blog(
         .map(slugify)
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| slugify(&req.title));
+    if slug.is_empty() || slug.len() > 180 { return Err(bad_request("Invalid blog slug.")); }
     let post = db::BlogPost {
         slug,
         tag: if req.tag.trim().is_empty() {
@@ -1842,18 +1786,20 @@ async fn admin_set_report_status(
             Json(serde_json::json!({ "error": "Owner access required." })),
         ));
     }
+    if !matches!(req.status.trim(), "received" | "reviewing" | "resolved") { return Err(bad_request("Invalid status.")); }
     let conn = state.db.lock().map_err(|_| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({ "error": "Database lock failed." })),
         )
     })?;
-    db::update_report_status(&conn, &id, req.status.trim()).map_err(|_| {
+    let changed = db::update_report_status(&conn, &id, req.status.trim()).map_err(|_| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({ "error": "Failed to update report." })),
         )
     })?;
+    if changed == 0 { return Err((StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Record not found."})))); }
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 
@@ -1896,18 +1842,20 @@ async fn admin_set_contact_status(
             Json(serde_json::json!({ "error": "Owner access required." })),
         ));
     }
+    if !matches!(req.status.trim(), "new" | "replied" | "archived") { return Err(bad_request("Invalid status.")); }
     let conn = state.db.lock().map_err(|_| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({ "error": "Database lock failed." })),
         )
     })?;
-    db::update_contact_status(&conn, &id, req.status.trim()).map_err(|_| {
+    let changed = db::update_contact_status(&conn, &id, req.status.trim()).map_err(|_| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({ "error": "Failed to update message." })),
         )
     })?;
+    if changed == 0 { return Err((StatusCode::NOT_FOUND, Json(serde_json::json!({"error": "Record not found."})))); }
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 
@@ -2117,10 +2065,12 @@ async fn security_headers(
     req: axum::http::Request<axum::body::Body>,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
-    let api = req.uri().path().starts_with("/api/");
+    let path = req.uri().path();
+    let api = path.starts_with("/api/");
+    let sensitive = api || path.starts_with("/help/setup") || path.starts_with("/profile") || path.starts_with("/admin") || path.starts_with("/login");
     let mut res = next.run(req).await;
     let h = res.headers_mut();
-    if api {
+    if sensitive {
         h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     }
     h.insert(
@@ -2130,7 +2080,7 @@ async fn security_headers(
     h.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
     h.insert(
         header::REFERRER_POLICY,
-        HeaderValue::from_static("strict-origin-when-cross-origin"),
+        HeaderValue::from_static("no-referrer"),
     );
     h.insert(
         header::STRICT_TRANSPORT_SECURITY,
@@ -2167,13 +2117,12 @@ async fn main() {
     if let Some(tok) = owner_token {
         println!("OWNER_SETUP_TOKEN={tok}");
         println!(
-            "OWNER_SETUP_URL=https://studio.swarupbaral.in/help/setup/?token={tok}"
+            "OWNER_SETUP_URL=https://studio.swarupbaral.in/help/setup/#token={tok}"
         );
     }
 
     let state = AppState {
         db: Arc::new(Mutex::new(conn)),
-        sessions: Arc::new(Mutex::new(HashMap::new())),
         rate_limits: Arc::new(Mutex::new(HashMap::new())),
         started_at: unix_now(),
     };
@@ -2189,7 +2138,7 @@ async fn main() {
         .route("/api/blog/feed.xml", get(get_blog_rss))
         .route("/api/blog/:slug", get(get_blog_by_slug))
         .route("/api/site-settings", get(get_site_settings))
-        .route("/api/auth/setup-info", get(setup_info))
+        .route("/api/auth/setup-info", post(setup_info))
         .route("/api/auth/setup", post(setup_complete))
         .route("/api/auth/login", post(member_login))
         .route("/api/auth/register", post(auth_register))

@@ -23,21 +23,20 @@ export function exportEventsToMidi(events: NoteEvent[], bpm = 110, transpose = 0
 	// Prevent overlapping identical-pitch notes from cutting each other short
 	const sorted = [...events].sort((a, b) => a.startBeat - b.startBeat);
 	const rawMessages: { tick: number; bytes: number[]; order: number }[] = [];
-	const activeEnd = new Map<number, number>();
+	const activeEnd = new Map<number, { tick: number; bytes: number[]; order: number }>();
 
 	for (const ev of sorted) {
 		const startTick = Math.round(ev.startBeat * ppq);
 		const endTick = Math.max(startTick + 30, Math.round((ev.startBeat + ev.durationBeats) * ppq));
 		const vel = Math.round(Math.max(1, Math.min(127, ev.velocity * 115)));
-		for (const m of ev.midi) {
+		for (const m of new Set(ev.midi)) {
 			const note = clampMidi(m + transpose);
 			const prevEnd = activeEnd.get(note);
-			if (prevEnd !== undefined && prevEnd > startTick) {
-				rawMessages.push({ tick: startTick, bytes: [0x80, note, 0], order: 0 });
-			}
+			if (prevEnd !== undefined && prevEnd.tick > startTick) prevEnd.tick = startTick;
 			rawMessages.push({ tick: startTick, bytes: [0x90, note, vel], order: 1 });
-			rawMessages.push({ tick: endTick, bytes: [0x80, note, 0], order: 0 });
-			activeEnd.set(note, endTick);
+			const off = { tick: endTick, bytes: [0x80, note, 0], order: 0 };
+			rawMessages.push(off);
+			activeEnd.set(note, off);
 		}
 	}
 	rawMessages.sort((a, b) => a.tick - b.tick || a.order - b.order);
@@ -94,15 +93,15 @@ export function parseMidiBuffer(buffer: ArrayBuffer): { events: NoteEvent[]; bpm
 	};
 	const readVarLen = (end: number) => {
 		let value = 0;
-		while (offset < end) {
+		for (let i = 0; i < 4 && offset < end; i++) {
 			const b = data.getUint8(offset++);
-			value = (value << 7) | (b & 0x7f);
-			if ((b & 0x80) === 0) break;
+			value = value * 128 + (b & 0x7f);
+			if ((b & 0x80) === 0) return value;
 		}
-		return value;
+		throw new Error('Invalid MIDI variable-length value.');
 	};
 
-	if (readStr(4) !== 'MThd') {
+	if (data.byteLength < 14 || data.byteLength > 5_000_000 || readStr(4) !== 'MThd') {
 		throw new Error('Invalid MIDI file (missing MThd header).');
 	}
 	const headerLen = data.getUint32(offset);
@@ -110,6 +109,9 @@ export function parseMidiBuffer(buffer: ArrayBuffer): { events: NoteEvent[]; bpm
 	const _format = data.getUint16(offset);
 	const trackCount = data.getUint16(offset + 2);
 	const division = data.getUint16(offset + 4);
+	if (headerLen < 6 || offset + headerLen > data.byteLength || _format > 1 || trackCount < 1 || division === 0 || (division & 0x8000)) {
+		throw new Error('Unsupported or malformed MIDI header.');
+	}
 	offset += headerLen;
 
 	const ppq = division & 0x8000 ? 480 : Math.max(1, division);
@@ -120,7 +122,8 @@ export function parseMidiBuffer(buffer: ArrayBuffer): { events: NoteEvent[]; bpm
 		const chunkId = readStr(4);
 		const trackLen = data.getUint32(offset);
 		offset += 4;
-		const trackEnd = Math.min(data.byteLength, offset + trackLen);
+		const trackEnd = offset + trackLen;
+		if (trackEnd > data.byteLength) throw new Error("Truncated MIDI track.");
 		if (chunkId !== 'MTrk') {
 			offset = trackEnd;
 			continue;
@@ -136,14 +139,17 @@ export function parseMidiBuffer(buffer: ArrayBuffer): { events: NoteEvent[]; bpm
 			let status = data.getUint8(offset);
 			if (status < 0x80) {
 				status = runningStatus;
+				if (!status) throw new Error("Invalid MIDI running status.");
 			} else {
 				offset += 1;
 				if (status < 0xf0) runningStatus = status;
 			}
 
 			if (status === 0xff) {
+				if (offset >= trackEnd) throw new Error("Truncated MIDI meta event.");
 				const metaType = data.getUint8(offset++);
 				const len = readVarLen(trackEnd);
+				if (offset + len > trackEnd) throw new Error("Truncated MIDI event.");
 				if (metaType === 0x51 && len === 3 && offset + 3 <= trackEnd) {
 					const mpq =
 						(data.getUint8(offset) << 16) |
@@ -156,19 +162,23 @@ export function parseMidiBuffer(buffer: ArrayBuffer): { events: NoteEvent[]; bpm
 			}
 			if (status === 0xf0 || status === 0xf7) {
 				const len = readVarLen(trackEnd);
+				if (offset + len > trackEnd) throw new Error("Truncated MIDI event.");
 				offset += len;
 				continue;
 			}
 
+			if (status >= 0xf0) throw new Error("Unsupported MIDI system message.");
 			const msgType = status & 0xf0;
 			const channel = status & 0x0f;
 			if (msgType === 0xc0 || msgType === 0xd0) {
+				if (offset >= trackEnd || data.getUint8(offset) > 127) throw new Error("Invalid MIDI channel message.");
 				offset += 1;
 				continue;
 			}
-			if (offset + 2 > trackEnd) break;
+			if (offset + 2 > trackEnd) throw new Error("Truncated MIDI channel message.");
 			const d1 = data.getUint8(offset++);
 			const d2 = data.getUint8(offset++);
+			if (d1 > 127 || d2 > 127) throw new Error("Invalid MIDI data byte.");
 
 			const key = `${channel}:${d1}`;
 			if (msgType === 0x90 && d2 > 0) {
@@ -176,6 +186,7 @@ export function parseMidiBuffer(buffer: ArrayBuffer): { events: NoteEvent[]; bpm
 			} else if (msgType === 0x80 || (msgType === 0x90 && d2 === 0)) {
 				const open = openNotes.get(key);
 				if (open) {
+					if (rawNotes.length >= 20_000) throw new Error("MIDI file has too many notes.");
 					rawNotes.push({
 						midi: clampMidi(d1),
 						startTick: open.startTick,
@@ -221,6 +232,7 @@ export function parseMidiBuffer(buffer: ArrayBuffer): { events: NoteEvent[]; bpm
  * Lightweight MusicXML (.xml / .musicxml) importer — extracts notes, octaves, alters, and durations.
  */
 export function parseMusicXmlText(xmlText: string): { events: NoteEvent[]; totalBeats: number } {
+	if (xmlText.length > 5_000_000 || /<!ENTITY/i.test(xmlText)) throw new Error('Unsupported MusicXML document.');
 	const doc = new DOMParser().parseFromString(xmlText, 'application/xml');
 	const parserErr = doc.querySelector('parsererror');
 	if (parserErr) {
@@ -235,20 +247,24 @@ export function parseMusicXmlText(xmlText: string): { events: NoteEvent[]; total
 	for (const el of nodes) {
 		if (el.tagName === 'divisions') {
 			const val = parseFloat(el.textContent ?? '1');
-			if (val > 0) divisions = val;
+			if (Number.isFinite(val) && val > 0) divisions = val;
 			continue;
 		}
 		if (el.querySelector('rest')) {
 			const d = parseFloat(el.querySelector('duration')?.textContent ?? '1');
+			if (!Number.isFinite(d) || d < 0 || d / divisions > 1000) throw new Error("Invalid MusicXML duration.");
 			beat += Math.max(0.125, d / divisions);
 			continue;
 		}
 		const step = el.querySelector('pitch > step')?.textContent?.trim();
 		const octave = parseInt(el.querySelector('pitch > octave')?.textContent ?? '4', 10);
 		const alter = parseInt(el.querySelector('pitch > alter')?.textContent ?? '0', 10);
-		if (!step || !(step in stepMap)) continue;
+		if (!step || !Object.prototype.hasOwnProperty.call(stepMap, step)) continue;
+		if (!Number.isFinite(octave) || !Number.isFinite(alter)) throw new Error("Invalid MusicXML pitch.");
 		const midi = clampMidi((octave + 1) * 12 + stepMap[step] + alter);
 		const d = parseFloat(el.querySelector('duration')?.textContent ?? '1');
+		if (!Number.isFinite(d) || d < 0 || d / divisions > 1000) throw new Error("Invalid MusicXML duration.");
+		if (events.length >= 20_000) throw new Error("MusicXML file has too many notes.");
 		const durBeat = Math.max(0.125, d / divisions);
 		const isChord = Boolean(el.querySelector('chord'));
 		if (isChord && events.length > 0) {

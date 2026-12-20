@@ -46,8 +46,12 @@
 	const blocked = $derived(!isRecoveryPage && siteMode !== 'online');
 	const authRequired = $derived(!isPublicAuthPage && authChecked && !currentUser);
 
+	let authRequest = 0;
 	async function refreshAuth() {
-		currentUser = await fetchCurrentUser();
+		const request = ++authRequest;
+		const user = await fetchCurrentUser();
+		if (request !== authRequest) return;
+		currentUser = user;
 		authChecked = true;
 	}
 
@@ -110,8 +114,10 @@
 		if (!hydrated || typeof document === 'undefined') return;
 		document.documentElement.dataset.theme = theme;
 		document.documentElement.dataset.scale = scale;
-		localStorage.setItem('swara-theme', theme);
-		localStorage.setItem('swara-scale', scale);
+		try {
+			localStorage.setItem('swara-theme', theme);
+			localStorage.setItem('swara-scale', scale);
+		} catch { /* Preferences still apply for this page. */ }
 	});
 
 	let initDone = false;
@@ -145,6 +151,7 @@
 		const statusPoll = setInterval(refreshSiteStatus, 10000);
 		window.addEventListener('swara-settings-updated', refreshSiteStatus);
 		window.addEventListener('swara-auth-changed', refreshAuth);
+		window.addEventListener('storage', refreshAuth);
 		const onBeforeInstall = (e: Event) => {
 			e.preventDefault();
 			deferredInstall = e as typeof deferredInstall;
@@ -170,6 +177,7 @@
 			clearInterval(statusPoll);
 			window.removeEventListener('swara-settings-updated', refreshSiteStatus);
 			window.removeEventListener('swara-auth-changed', refreshAuth);
+			window.removeEventListener('storage', refreshAuth);
 			window.removeEventListener('beforeinstallprompt', onBeforeInstall);
 			document.removeEventListener('click', onDocClick);
 			document.removeEventListener('keydown', onKey);

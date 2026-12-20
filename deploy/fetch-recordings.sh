@@ -18,5 +18,5 @@ if [[ ! -s "$dest/sitar/manifest.json" ]]; then
   git sparse-checkout init --cone
   git sparse-checkout set "$(dirname "$sfz")"
   git checkout
-  python3 "$root/deploy/import-recordings.py" sitar "$tmp/sitar/$sfz" "$dest/sitar"
+  python3 "$root/deploy/import-recordings.py" sitar "$tmp/sitar/$sfz" "$dest/sitar" "$tmp/sitar"
 fi

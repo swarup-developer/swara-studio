@@ -16,7 +16,8 @@ def midi(value):
     semitone = dict(C=0,D=2,E=4,F=5,G=7,A=9,B=11)[m[1].upper()]
     return (int(m[3])+1)*12+semitone+{"":0,"#":1,"b":-1}[m[2]]
 
-def zones(file):
+def zones(file, allowed_root=None):
+    allowed_root = (allowed_root or file.parent).resolve()
     raw = re.sub(r"//[^\n]*", "", file.read_text(encoding="utf-8-sig", errors="replace"))
     opcode = re.compile(r"(\w+)\s*=\s*(.*?)(?=\s+\w+\s*=|$)", re.S)
     global_, group, master, control = {}, {}, {}, {}
@@ -36,18 +37,22 @@ def zones(file):
         except ValueError: continue
         if not 0 <= note <= 127: continue
         path = file.parent / control.get("default_path", "").replace("\\", "/") / merged["sample"].replace("\\", "/")
+        path = path.resolve()
+        if not path.is_relative_to(allowed_root):
+            continue
         if not path.is_file():
-            path = next((p for p in file.parent.rglob("*") if p.is_file() and p.name.lower() == path.name.lower()), path)
-        if not path.is_file(): continue
+            path = next((p.resolve() for p in file.parent.rglob("*") if p.is_file() and p.resolve().is_relative_to(allowed_root) and p.name.lower() == path.name.lower()), path)
+        if not path.is_file() or path.suffix.lower() not in {".wav", ".ogg", ".mp3", ".flac", ".aif", ".aiff"}:
+            continue
         try: velocity = (int(merged.get("lovel", "1")) + int(merged.get("hivel", "127"))) // 2
         except ValueError: velocity = 90
-        yield note, velocity, path
+        yield note, max(1, min(127, velocity)), path
 
 def main():
-    instrument, source, target = sys.argv[1:]
+    instrument, source, target, *root = sys.argv[1:]
     source, target = Path(source), Path(target)
     selected = {}
-    for note, velocity, path in zones(source):
+    for note, velocity, path in zones(source, Path(root[0]) if root else None):
         selected.setdefault((note,velocity),path)
     if len(selected) < 8:
         raise SystemExit("Not enough mapped recorded notes; refusing incomplete bank.")
@@ -57,7 +62,7 @@ def main():
         entries = []
         for (note, velocity), path in sorted(selected.items()):
             name = f"note-{note}-{velocity}.mp3"
-            subprocess.run(["ffmpeg","-nostdin","-hide_banner","-loglevel","error","-y","-i",str(path),"-t","12","-ar","44100","-codec:a","libmp3lame","-q:a","2",str(stage/name)],check=True)
+            subprocess.run(["ffmpeg","-nostdin","-hide_banner","-loglevel","error","-y","-protocol_whitelist","file","-i",str(path),"-t","12","-ar","44100","-codec:a","libmp3lame","-q:a","2",str(stage/name)],check=True,timeout=60)
             entries.append(dict(note=note, velocity=velocity, file=name))
         credit = "Dr. Narayan Bhagawan Raikar (CC0 1.0), Discord SFZ GM Bank"
         (stage/"manifest.json").write_text(json.dumps(dict(instrument=instrument,credit=credit,source="https://github.com/sfzinstruments/Discord-SFZ-GM-Bank",samples=entries),indent=2))

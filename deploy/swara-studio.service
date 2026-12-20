@@ -7,6 +7,8 @@ Type=simple
 User=titanium
 WorkingDirectory=/home/titanium/swara-studio
 Environment=PORT=8095
+Environment=SWARA_TRUST_PROXY=1
+UMask=0077
 Environment=SWARA_DB_PATH=/home/titanium/swara-studio/data/swara.db
 Environment=SWARA_ALLOWED_ORIGIN=https://studio.swarupbaral.in
 EnvironmentFile=-/home/titanium/swara-studio/data/admin.env

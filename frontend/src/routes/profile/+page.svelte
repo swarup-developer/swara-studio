@@ -2,7 +2,7 @@
 	import { onMount } from 'svelte';
 	import { base } from '$app/paths';
 	import { goto } from '$app/navigation';
-	import { fetchCurrentUser, getStoredToken, logoutCurrentUser, type AuthUser } from '$lib/auth';
+	import { clearStoredToken, fetchCurrentUser, getStoredToken, logoutCurrentUser, type AuthUser } from '$lib/auth';
 
 	let user = $state<AuthUser | null>(null);
 	let displayName = $state('');
@@ -25,7 +25,8 @@
 	async function saveProfile(e: SubmitEvent) {
 		e.preventDefault();
 		const token = getStoredToken();
-		if (!token) return;
+		if (busy) return;
+		if (!token) { await goto(`${base}/login/`); return; }
 		busy = true;
 		statusText = '';
 		errorText = '';
@@ -40,6 +41,7 @@
 			});
 			const d = await res.json();
 			if (!res.ok) {
+				if (res.status === 401 && getStoredToken() === token && !await fetchCurrentUser()) { clearStoredToken(); await goto(`${base}/login/`); return; }
 				errorText = d.error ?? 'Could not update profile.';
 				return;
 			}
@@ -56,7 +58,8 @@
 	async function savePassword(e: SubmitEvent) {
 		e.preventDefault();
 		const token = getStoredToken();
-		if (!token) return;
+		if (busy) return;
+		if (!token) { await goto(`${base}/login/`); return; }
 		if (newPassword !== confirmPassword) {
 			errorText = 'New password and confirmation do not match.';
 			return;
@@ -78,6 +81,7 @@
 			});
 			const d = await res.json();
 			if (!res.ok) {
+				if (res.status === 401 && getStoredToken() === token && !await fetchCurrentUser()) { clearStoredToken(); await goto(`${base}/login/`); return; }
 				errorText = d.error ?? 'Could not update password.';
 				return;
 			}
@@ -165,11 +169,11 @@
 					{/if}
 					<label class="field">
 						<span>New Password</span>
-						<input type="password" required minlength="8" bind:value={newPassword} autocomplete="new-password" placeholder="Minimum 8 characters" />
+						<input type="password" required minlength="8" maxlength="200" bind:value={newPassword} autocomplete="new-password" placeholder="Minimum 8 characters" />
 					</label>
 					<label class="field">
 						<span>Confirm New Password</span>
-						<input type="password" required minlength="8" bind:value={confirmPassword} autocomplete="new-password" />
+						<input type="password" required minlength="8" maxlength="200" bind:value={confirmPassword} autocomplete="new-password" />
 					</label>
 					<button type="submit" class="btn btn-primary" disabled={busy}>
 						{user.has_password ? 'Update Password' : 'Set Password'}

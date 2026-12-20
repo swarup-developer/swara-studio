@@ -4,6 +4,10 @@ on:
   push:
     branches: [main]
 
+concurrency:
+  group: swara-production
+  cancel-in-progress: false
+
 jobs:
   build-and-deploy:
     runs-on: ubuntu-latest
@@ -17,6 +21,7 @@ jobs:
         run: |
           bun install --frozen-lockfile || bun install
           bun run check
+          bun run test
           BASE_PATH="" bun run build
 
       - uses: dtolnay/rust-toolchain@stable
@@ -32,6 +37,7 @@ jobs:
       - name: Upload compiled build and restart server
         env:
           DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_SSH_KNOWN_HOSTS: ${{ secrets.DEPLOY_SSH_KNOWN_HOSTS }}
         run: |
           if [ -z "$DEPLOY_SSH_KEY" ]; then
             echo "DEPLOY_SSH_KEY secret is not configured. Skipping remote upload."
@@ -40,7 +46,14 @@ jobs:
           mkdir -p ~/.ssh
           printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/id_ed25519
           chmod 600 ~/.ssh/id_ed25519
-          ssh-keyscan -H server.swarupbaral.in >> ~/.ssh/known_hosts
+          if [ -z "$DEPLOY_SSH_KNOWN_HOSTS" ]; then
+            echo "Set DEPLOY_SSH_KNOWN_HOSTS to a trusted server host key before deploying." >&2
+            exit 1
+          fi
+          printf '%s\n' "$DEPLOY_SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/known_hosts
+          printf 'Host server.swarupbaral.in\n  StrictHostKeyChecking yes\n' > ~/.ssh/config
+          chmod 600 ~/.ssh/config
 
           HOST="titanium@server.swarupbaral.in"
           ssh -i ~/.ssh/id_ed25519 "$HOST" 'mkdir -p "$HOME/.swara-gh-deploy/frontend/build" "$HOME/swara-studio/target/release"'
@@ -54,6 +67,8 @@ jobs:
           set -Eeuo pipefail
           live="$HOME/swara-studio"
           stage="$HOME/.swara-gh-deploy"
+          exec 9>"$HOME/.swara-deploy.lock"
+          flock -n 9 || { echo "Another deployment is running." >&2; exit 1; }
           backup="$HOME/.swara-rollback-$(date +%Y%m%d-%H%M%S)"
           mkdir -p "$backup" "$live/target/release" "$live/frontend"
 

@@ -1,5 +1,5 @@
 // Swara Studio — Lightweight Offline-Friendly Service Worker
-const CACHE_NAME = 'swara-studio-v4';
+const CACHE_NAME = 'swara-studio-v5';
 const APP_SHELL = [
 	'/',
 	'/studio/',
@@ -34,7 +34,8 @@ self.addEventListener('fetch', (event) => {
 	const url = new URL(req.url);
 
 	// Always hit the network for live API routes and external audio samples
-	if (url.pathname.includes('/api/') || url.origin !== self.location.origin) {
+	if (url.origin !== self.location.origin || url.search || req.headers.has('authorization') ||
+		!APP_SHELL.includes(url.pathname) && !url.pathname.startsWith('/_app/immutable/')) {
 		return;
 	}
 
@@ -43,7 +44,7 @@ self.addEventListener('fetch', (event) => {
 		event.respondWith(
 			fetch(req)
 				.then((res) => {
-					if (!res.ok) return res;
+					if (!res.ok || /no-store|private/i.test(res.headers.get('cache-control') || '')) return res;
 					const clone = res.clone();
 					caches.open(CACHE_NAME).then((c) => c.put(req, clone)).catch(() => {});
 					return res;
@@ -59,7 +60,7 @@ self.addEventListener('fetch', (event) => {
 			(cached) =>
 				cached ||
 				fetch(req).then((res) => {
-					if (res.ok) {
+					if (res.ok && !/no-store|private/i.test(res.headers.get('cache-control') || '')) {
 						const clone = res.clone();
 						caches.open(CACHE_NAME).then((c) => c.put(req, clone)).catch(() => {});
 					}
