@@ -35,16 +35,16 @@
 
 	const isAdminPage = $derived(page.url.pathname.startsWith(`${base}/admin`));
 	const isLoginPage = $derived(page.url.pathname.startsWith(`${base}/login`));
-	const isPublicAuthPage = $derived(
-		isLoginPage ||
-			isAdminPage ||
-			page.url.pathname.startsWith(`${base}/help/setup`) ||
-			page.url.pathname.startsWith(`${base}/privacy`) ||
-			page.url.pathname.startsWith(`${base}/terms`)
+	const isProtectedAppPage = $derived(
+		page.url.pathname.startsWith(`${base}/studio`) ||
+			page.url.pathname.startsWith(`${base}/downloads`) ||
+			page.url.pathname.startsWith(`${base}/settings`) ||
+			page.url.pathname.startsWith(`${base}/profile`)
 	);
+	const isPublicAuthPage = $derived(!isProtectedAppPage);
 	const isRecoveryPage = $derived(isAdminPage || isLoginPage || page.url.pathname.startsWith(`${base}/help/setup`));
 	const blocked = $derived(!isRecoveryPage && siteMode !== 'online');
-	const authRequired = $derived(!isPublicAuthPage && authChecked && !currentUser);
+	const authRequired = $derived(isProtectedAppPage && authChecked && !currentUser);
 
 	let authRequest = 0;
 	async function refreshAuth() {
@@ -198,7 +198,7 @@
 	</div>
 {/if}
 
-{#if !isAdminPage && !isLoginPage && !blocked && currentUser}
+{#if !isAdminPage && !isLoginPage && !blocked}
 <header class="site-header">
 	<div class="header-inner">
 		<a class="brand" href={`${base}/`} aria-label="Swara Studio home">
@@ -221,7 +221,9 @@
 			{/if}
 			<a class="btn btn-primary studio-cta" href={`${base}/studio/`}>Open Studio</a>
 
-			{#if currentUser}
+			{#if !currentUser && authChecked}
+				<a class="btn btn-secondary" href={`${base}/login/`}>Sign In</a>
+			{:else if currentUser}
 				<div class="menu-wrap" bind:this={profileMenuWrap}>
 					<button
 						type="button"
@@ -337,7 +339,7 @@
 	{/if}
 </div>
 
-{#if !isAdminPage && !isLoginPage && !blocked && currentUser}
+{#if !isAdminPage && !isLoginPage && !blocked}
 <footer class="site-footer">
 	<div class="footer-grid">
 		<div class="footer-brand">

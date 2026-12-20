@@ -12,6 +12,54 @@
 	let statusText = $state('');
 	let errorText = $state('');
 	let busy = $state(false);
+	interface CloudProject {
+		id: string;
+		title: string;
+		notes: string;
+		instrument: string;
+		bpm: number;
+		sargam_root: number;
+		updated_at: number;
+	}
+	let projects = $state<CloudProject[]>([]);
+
+	async function loadProjects() {
+		const token = getStoredToken();
+		if (!token) return;
+		try {
+			const res = await fetch(`${base}/api/projects`, {
+				headers: { Authorization: `Bearer ${token}` },
+				cache: 'no-store'
+			});
+			if (res.ok) projects = (await res.json()) as CloudProject[];
+		} catch {
+			// ignore
+		}
+	}
+
+	async function deleteProject(id: string) {
+		const token = getStoredToken();
+		if (!token) return;
+		const res = await fetch(`${base}/api/projects/${encodeURIComponent(id)}`, {
+			method: 'DELETE',
+			headers: { Authorization: `Bearer ${token}` }
+		});
+		if (res.ok) {
+			projects = projects.filter((p) => p.id !== id);
+			statusText = 'Project deleted.';
+		}
+	}
+
+	function projectStudioLink(p: CloudProject): string {
+		try {
+			const payload = btoa(
+				unescape(encodeURIComponent(JSON.stringify({ n: p.notes, b: p.bpm, i: p.instrument, t: 0, r: p.sargam_root })))
+			);
+			return `${base}/studio/#score=${payload}`;
+		} catch {
+			return `${base}/studio/`;
+		}
+	}
 
 	const initials = $derived(
 		(user?.display_name ?? 'U')
@@ -111,6 +159,7 @@
 		}
 		user = u;
 		displayName = u.display_name;
+		await loadProjects();
 	});
 </script>
 
@@ -181,6 +230,28 @@
 				</form>
 			</section>
 		</div>
+
+		<section class="panel" aria-labelledby="projects-heading">
+			<h2 id="projects-heading">Saved Cloud Projects ({projects.length})</h2>
+			{#if projects.length === 0}
+				<p class="muted">No saved cloud projects yet. Open Live Studio to compose and save your melodies to your account.</p>
+			{:else}
+				<ul class="quick-links" style="list-style:none;padding:0;margin:0;flex-direction:column;">
+					{#each projects as p (p.id)}
+						<li style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:0.75rem;padding:0.7rem 0.9rem;border-radius:10px;background:var(--bg-input);border:1px solid var(--border);">
+							<div>
+								<strong>{p.title}</strong>
+								<small class="muted" style="display:block;">{p.instrument} • {p.bpm} BPM • Updated {new Date(p.updated_at * 1000).toLocaleDateString()}</small>
+							</div>
+							<div style="display:flex;gap:0.5rem;">
+								<a class="btn btn-primary" href={projectStudioLink(p)}>Open in Studio</a>
+								<button type="button" class="btn" onclick={() => void deleteProject(p.id)}>Delete</button>
+							</div>
+						</li>
+					{/each}
+				</ul>
+			{/if}
+		</section>
 
 		<section class="panel" aria-labelledby="quick-links-heading">
 			<h2 id="quick-links-heading">Quick Links</h2>

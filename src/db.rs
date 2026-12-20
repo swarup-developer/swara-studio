@@ -294,6 +294,20 @@ pub fn init_db(db_path: &str, now_unix: i64) -> Result<(Connection, Option<Strin
             created_at INTEGER NOT NULL
         );
 
+        CREATE TABLE IF NOT EXISTS projects (
+            id TEXT PRIMARY KEY,
+            owner_username TEXT NOT NULL,
+            title TEXT NOT NULL,
+            notes TEXT NOT NULL,
+            instrument TEXT NOT NULL,
+            bpm INTEGER NOT NULL,
+            sargam_root INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL,
+            created_at INTEGER NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_projects_owner ON projects(owner_username, updated_at DESC);
+
         CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires_at);
         CREATE INDEX IF NOT EXISTS idx_users_role ON users(role);
         CREATE INDEX IF NOT EXISTS idx_crm_notes_target ON crm_notes(target_type, target_id);
@@ -1182,6 +1196,110 @@ pub fn list_crm_leads(conn: &Connection) -> Result<Vec<CrmLeadRow>> {
         })
     })?;
     rows.collect()
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct ProjectRow {
+    pub id: String,
+    pub owner_username: String,
+    pub title: String,
+    pub notes: String,
+    pub instrument: String,
+    pub bpm: i64,
+    pub sargam_root: i64,
+    pub updated_at: i64,
+    pub created_at: i64,
+}
+
+pub fn list_user_projects(conn: &Connection, owner_username: &str) -> Result<Vec<ProjectRow>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, owner_username, title, notes, instrument, bpm, sargam_root, updated_at, created_at
+         FROM projects WHERE owner_username = ?1
+         ORDER BY updated_at DESC",
+    )?;
+    let rows = stmt.query_map(params![owner_username], |r| {
+        Ok(ProjectRow {
+            id: r.get(0)?,
+            owner_username: r.get(1)?,
+            title: r.get(2)?,
+            notes: r.get(3)?,
+            instrument: r.get(4)?,
+            bpm: r.get(5)?,
+            sargam_root: r.get(6)?,
+            updated_at: r.get(7)?,
+            created_at: r.get(8)?,
+        })
+    })?;
+    rows.collect()
+}
+
+pub fn upsert_user_project(
+    conn: &Connection,
+    owner_username: &str,
+    id_opt: Option<&str>,
+    title: &str,
+    notes: &str,
+    instrument: &str,
+    bpm: i64,
+    sargam_root: i64,
+    now_unix: i64,
+) -> Result<ProjectRow> {
+    let id = id_opt
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= 64)
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("proj-{}", random_hex(8)));
+    // Prevent overwriting another user's project id
+    let existing_owner: Option<String> = conn
+        .query_row(
+            "SELECT owner_username FROM projects WHERE id = ?1",
+            params![id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let final_id = match existing_owner {
+        Some(ref o) if o != owner_username => format!("proj-{}", random_hex(8)),
+        _ => id,
+    };
+    let created_at: i64 = conn
+        .query_row(
+            "SELECT created_at FROM projects WHERE id = ?1 AND owner_username = ?2",
+            params![final_id, owner_username],
+            |r| r.get(0),
+        )
+        .optional()?
+        .unwrap_or(now_unix);
+    conn.execute(
+        "INSERT INTO projects (id, owner_username, title, notes, instrument, bpm, sargam_root, updated_at, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+         ON CONFLICT(id) DO UPDATE SET
+           title = excluded.title,
+           notes = excluded.notes,
+           instrument = excluded.instrument,
+           bpm = excluded.bpm,
+           sargam_root = excluded.sargam_root,
+           updated_at = excluded.updated_at",
+        params![final_id, owner_username, title, notes, instrument, bpm, sargam_root, now_unix, created_at],
+    )?;
+    Ok(ProjectRow {
+        id: final_id,
+        owner_username: owner_username.to_string(),
+        title: title.to_string(),
+        notes: notes.to_string(),
+        instrument: instrument.to_string(),
+        bpm,
+        sargam_root,
+        updated_at: now_unix,
+        created_at,
+    })
+}
+
+pub fn delete_user_project(conn: &Connection, owner_username: &str, id: &str) -> Result<bool> {
+    let n = conn.execute(
+        "DELETE FROM projects WHERE id = ?1 AND owner_username = ?2",
+        params![id, owner_username],
+    )?;
+    Ok(n > 0)
 }
 
 #[cfg(test)]

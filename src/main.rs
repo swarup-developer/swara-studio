@@ -1988,6 +1988,88 @@ async fn get_blog_rss(
     ))
 }
 
+#[derive(Deserialize)]
+struct ProjectUpsertRequest {
+    id: Option<String>,
+    title: String,
+    notes: String,
+    #[serde(default = "default_instrument")]
+    instrument: String,
+    #[serde(default = "default_bpm")]
+    bpm: i64,
+    #[serde(default = "default_sargam_root_i64")]
+    sargam_root: i64,
+}
+
+fn default_instrument() -> String { "splendid-grand".to_string() }
+fn default_bpm() -> i64 { 100 }
+fn default_sargam_root_i64() -> i64 { 60 }
+
+async fn list_projects(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<db::ProjectRow>>, (StatusCode, Json<serde_json::Value>)> {
+    let user = require_user(&state, &headers)?;
+    let conn = state.db.lock().map_err(|_| {
+        (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": "Database lock failed." })))
+    })?;
+    let rows = db::list_user_projects(&conn, &user.username).map_err(|_| {
+        (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": "Failed to load projects." })))
+    })?;
+    Ok(Json(rows))
+}
+
+async fn save_project(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<ProjectUpsertRequest>,
+) -> Result<(StatusCode, Json<db::ProjectRow>), (StatusCode, Json<serde_json::Value>)> {
+    let user = require_user(&state, &headers)?;
+    let title = req.title.trim();
+    if title.is_empty() || title.len() > 120 || req.notes.len() > 50_000 {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "Provide a project title (1-120 chars) and valid notes." })),
+        ));
+    }
+    let conn = state.db.lock().map_err(|_| {
+        (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": "Database lock failed." })))
+    })?;
+    let row = db::upsert_user_project(
+        &conn,
+        &user.username,
+        req.id.as_deref(),
+        title,
+        &req.notes,
+        req.instrument.trim(),
+        req.bpm.clamp(30, 300),
+        req.sargam_root.clamp(24, 96),
+        unix_now(),
+    )
+    .map_err(|_| {
+        (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": "Failed to save project." })))
+    })?;
+    Ok((StatusCode::CREATED, Json(row)))
+}
+
+async fn delete_project(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    let user = require_user(&state, &headers)?;
+    let conn = state.db.lock().map_err(|_| {
+        (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": "Database lock failed." })))
+    })?;
+    let deleted = db::delete_user_project(&conn, &user.username, id.trim()).map_err(|_| {
+        (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({ "error": "Failed to delete project." })))
+    })?;
+    if !deleted {
+        return Err((StatusCode::NOT_FOUND, Json(serde_json::json!({ "error": "Project not found." }))));
+    }
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
 async fn site_availability(
     State(state): State<AppState>,
     req: axum::http::Request<axum::body::Body>,
@@ -2148,6 +2230,8 @@ async fn main() {
         .route("/api/auth/password", post(auth_change_password))
         .route("/api/auth/providers", get(auth_providers))
         .route("/api/auth/google", post(auth_google))
+        .route("/api/projects", get(list_projects).post(save_project))
+        .route("/api/projects/:id", delete(delete_project))
         .route("/api/admin/login", post(admin_login))
         .route("/api/admin/logout", post(admin_logout))
         .route("/api/admin/help", post(admin_upsert_article))
