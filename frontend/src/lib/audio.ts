@@ -18,6 +18,12 @@ export const INSTRUMENT_CATALOG: Record<string, InstrumentMeta> = {
 		kind: 'ep',
 		credit: 'Warm vintage stage electric piano recordings.'
 	},
+	'rhodes-ep': {
+		label: 'Rhodes Electric Piano',
+		kind: 'soundfont',
+		sfName: 'electric_piano_1',
+		credit: 'Warm classic Rhodes-style electric piano (MusyngKite open soundfont).'
+	},
 	'acoustic-grand': {
 		label: 'Bright Acoustic Piano',
 		kind: 'soundfont',
@@ -73,17 +79,30 @@ type SampledInstrument = {
 	output?: { connect?: (node: AudioNode) => void };
 };
 
-// Locally hosted, licensed recordings can be used with both live and offline audio.
+async function cachedFetch(url: URL, cacheName: string, timeoutMs: number): Promise<Response> {
+	if (typeof caches !== 'undefined') {
+		try {
+			const cache = await caches.open(cacheName);
+			const hit = await cache.match(url.toString());
+			if (hit) return hit;
+		} catch {
+			// fall back to network fetch
+		}
+	}
+	return fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
+}
+
+// Locally hosted or browser-cached licensed recordings used with both live and offline audio.
 type Recording = { note: number; file: string; velocity?: number };
 async function createRecordingInstrument(ctx: BaseAudioContext, destination: AudioNode, id: string): Promise<SampledInstrument> {
 	const url = new URL(`${base}/samples/${id}/manifest.json`, location.href);
-	const res = await fetch(url, { cache: 'no-cache', signal: AbortSignal.timeout(10000) });
+	const res = await cachedFetch(url, 'swara-samples-v1', 10000);
 	if (!res.ok) throw new Error('Recording bank unavailable');
 	const bank = await res.json() as { samples: Recording[] };
 	if (!Array.isArray(bank.samples) || !bank.samples.length || bank.samples.length > 500) throw new Error('Invalid recording bank');
 	const load = async (sample: Recording) => {
 		if (!Number.isInteger(sample.note) || sample.note < 0 || sample.note > 127 || !/^[a-zA-Z0-9_.-]+$/.test(sample.file)) throw new Error('Invalid sample');
-		const response = await fetch(new URL(sample.file, url), { signal: AbortSignal.timeout(30000) });
+		const response = await cachedFetch(new URL(sample.file, url), 'swara-samples-v1', 30000);
 		if (!response.ok) throw new Error('Recording missing');
 		return { ...sample, buffer: await ctx.decodeAudioData(await response.arrayBuffer()) };
 	};
@@ -98,14 +117,17 @@ async function createRecordingInstrument(ctx: BaseAudioContext, destination: Aud
 			source.buffer = nearest.buffer;
 			source.playbackRate.value = Math.pow(2, (note - nearest.note) / 12);
 			const gain = ctx.createGain();
-			gain.gain.setValueAtTime(Math.min(0.85, Math.pow(velocity / 127, 0.7) * 0.8), time);
-			gain.gain.setTargetAtTime(0.0001, time + duration, 0.075);
+			const peak = Math.min(0.88, Math.pow(Math.max(1, velocity) / 127, 0.85) * 0.85);
+			// 3ms anti-click micro-attack + natural exponential release tail
+			gain.gain.setValueAtTime(0.0001, time);
+			gain.gain.linearRampToValueAtTime(peak, time + 0.003);
+			gain.gain.setTargetAtTime(0.0001, time + duration, 0.095);
 			const pan = ctx.createStereoPanner();
-			pan.pan.value = midiToStereoPan(note, 0.35);
+			pan.pan.value = midiToStereoPan(note, 0.42);
 			source.connect(gain); gain.connect(pan); pan.connect(destination);
 			voices.add(source);
 			source.onended = () => { voices.delete(source); source.disconnect(); gain.disconnect(); pan.disconnect(); };
-			source.start(time); source.stop(time + duration + 0.5);
+			source.start(time); source.stop(time + duration + 0.65);
 		},
 		stopAll() { for (const voice of voices) { try { voice.stop(); } catch {} } voices.clear(); }
 	};
