@@ -11,7 +11,7 @@
 	let busy = $state(false);
 	let errorText = $state('');
 	let googleClientId = $state<string | null>(null);
-	let googleReady = $state(false);
+	let googleState = $state<'loading' | 'ready' | 'unavailable'>('loading');
 
 	type GoogleWindow = Window & {
 		google?: {
@@ -82,6 +82,27 @@
 		}
 	}
 
+	function mountGoogleButton(clientId: string) {
+		const slot = document.getElementById('google-btn-slot');
+		const g = (window as GoogleWindow).google;
+		if (!g?.accounts?.id || !slot) {
+			googleState = 'unavailable';
+			return;
+		}
+		slot.innerHTML = '';
+		g.accounts.id.initialize({
+			client_id: clientId,
+			callback: (r: { credential: string }) => void handleGoogleCredential(r.credential)
+		});
+		g.accounts.id.renderButton(slot, {
+			theme: 'outline',
+			size: 'large',
+			width: 320,
+			text: 'continue_with'
+		});
+		googleState = 'ready';
+	}
+
 	onMount(async () => {
 		const existing = await fetchCurrentUser();
 		if (existing) {
@@ -90,36 +111,35 @@
 		}
 		try {
 			const res = await fetch(`${base}/api/auth/providers`, { cache: 'no-store' });
-			if (res.ok) {
-				const d = (await res.json()) as { google: boolean; google_client_id?: string | null };
-				if (d.google && d.google_client_id) {
-					googleClientId = d.google_client_id;
-					const script = document.createElement('script');
-					script.src = 'https://accounts.google.com/gsi/client';
-					script.async = true;
-					script.defer = true;
-					script.onload = () => {
-						const slot = document.getElementById('google-btn-slot');
-						const g = (window as GoogleWindow).google;
-						if (g?.accounts?.id && slot && googleClientId) {
-							g.accounts.id.initialize({
-								client_id: googleClientId,
-								callback: (r: { credential: string }) => void handleGoogleCredential(r.credential)
-							});
-							g.accounts.id.renderButton(slot, {
-								theme: 'outline',
-								size: 'large',
-								width: 320,
-								text: 'continue_with'
-							});
-							googleReady = true;
-						}
-					};
-					document.head.appendChild(script);
-				}
+			if (!res.ok) {
+				googleState = 'unavailable';
+				return;
 			}
+			const d = (await res.json()) as { google: boolean; google_client_id?: string | null };
+			if (!d.google || !d.google_client_id) {
+				googleState = 'unavailable';
+				return;
+			}
+			googleClientId = d.google_client_id;
+			if ((window as GoogleWindow).google?.accounts?.id) {
+				mountGoogleButton(googleClientId);
+				return;
+			}
+			const existingScript = document.querySelector('script[src="https://accounts.google.com/gsi/client"]') as HTMLScriptElement | null;
+			if (existingScript) {
+				existingScript.addEventListener('load', () => googleClientId && mountGoogleButton(googleClientId), { once: true });
+				existingScript.addEventListener('error', () => { googleState = 'unavailable'; }, { once: true });
+				return;
+			}
+			const script = document.createElement('script');
+			script.src = 'https://accounts.google.com/gsi/client';
+			script.async = true;
+			script.defer = true;
+			script.onload = () => googleClientId && mountGoogleButton(googleClientId);
+			script.onerror = () => { googleState = 'unavailable'; };
+			document.head.appendChild(script);
 		} catch {
-			// ignore provider fetch failure
+			googleState = 'unavailable';
 		}
 	});
 </script>
@@ -204,12 +224,10 @@
 
 		<div class="google-wrap">
 			<div id="google-btn-slot"></div>
-			{#if !googleReady}
-				<p class="google-note">
-					{googleClientId
-						? 'Loading Google Sign-In...'
-						: 'Google Sign-In is ready to activate — set GOOGLE_CLIENT_ID on the server to enable.'}
-				</p>
+			{#if googleState === 'loading'}
+				<p class="google-note">Loading Google Sign-In...</p>
+			{:else if googleState === 'unavailable'}
+				<p class="google-note">Google Sign-In is temporarily unavailable. Please use Email &amp; Password above.</p>
 			{/if}
 		</div>
 
